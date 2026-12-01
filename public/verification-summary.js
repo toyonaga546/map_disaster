@@ -1,3 +1,10 @@
+// AIによる生成・加工が疑われるか。C2PAのAI生成・AI編集の記録か、投稿者によるSynthID検出の報告で判定する。
+export function aiInvolvementSuspected(post) {
+  const provenance = post?.provenance?.status;
+  return provenance === 'ai_generated' || provenance === 'ai_edited' ||
+    post?.synthid_review?.result === 'detected';
+}
+
 export function verificationSummary(post) {
   const notes = [];
   const warnings = [];

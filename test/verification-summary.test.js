@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
-import {verificationSummary} from '../public/verification-summary.js';
+import {verificationSummary, aiInvolvementSuspected} from '../public/verification-summary.js';
 
 test('生成記録や不一致を場所の一致より優先し、複数の理由を表示する', () => {
   const result=verificationSummary({
@@ -60,4 +60,34 @@ test('投稿詳細を画像・説明・投票・まとめの順に表示し、�
   assert.ok(html.indexOf('詳しい確認結果を見る')<html.indexOf('比較写真'));
   assert.match(html,/<details class="verification-details"><summary>/);
   assert.equal(dialog.open,true);
+});
+test('AI生成・AI編集の記録とSynthID検出の報告だけをAI関与の疑いとする', () => {
+  assert.equal(aiInvolvementSuspected({provenance:{status:'ai_generated'}}),true);
+  assert.equal(aiInvolvementSuspected({provenance:{status:'ai_edited'}}),true);
+  assert.equal(aiInvolvementSuspected({synthid_review:{result:'detected'}}),true);
+  for(const status of ['verified','not_present','untrusted','invalid','unavailable',undefined]) {
+    assert.equal(aiInvolvementSuspected({provenance:{status}}),false);
+  }
+  assert.equal(aiInvolvementSuspected({synthid_review:{result:'not_detected'}}),false);
+  assert.equal(aiInvolvementSuspected({synthid_review:{result:'inconclusive'}}),false);
+});
+test('AI関与が疑われる投稿は、AI推定の危険度にかかわらず判断困難として表示する', async () => {
+  const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
+  const start=source.indexOf('const hazardTypes');
+  const end=source.indexOf('function reachesVoteThreshold',start);
+  const context={aiInvolvementSuspected};
+  vm.createContext(context);
+  const hazardDisplay=vm.runInContext(source.slice(start,end)+';hazardDisplay',context);
+  const hazard={status:'complete',category:'flood',level:'high',reason:'浸水が見られる'};
+  const normal=hazardDisplay({hazard});
+  assert.equal(normal.level,'high');
+  assert.equal(normal.label,'浸水 · 危険度：高');
+  for(const post of [{provenance:{status:'ai_generated'}},{provenance:{status:'ai_edited'}},{synthid_review:{result:'detected'}}]) {
+    const result=hazardDisplay({...post,hazard});
+    assert.equal(result.level,'unknown');
+    assert.equal(result.symbol,'水');
+    assert.match(result.label,/浸水 · 判断困難（AI関与の疑い）/);
+    assert.match(result.reason,/AIによる生成・加工の疑い.*浸水が見られる/);
+  }
+  assert.equal(hazardDisplay({provenance:{status:'invalid'},hazard}).level,'high');
 });
