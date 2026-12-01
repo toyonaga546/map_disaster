@@ -112,6 +112,7 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
           if (exif) {
             const taken = exif.DateTimeOriginal instanceof Date ? exif.DateTimeOriginal.toISOString() : null;
             const warnings = [];
+            // 下の2つの文言は public/verification-summary.js が総評の判定に使うため、変更時は合わせて直す
             if (taken && Date.parse(taken)>now) warnings.push('撮影日時が投稿日時より未来です。EXIFのタイムゾーンは不明な場合があります。');
             if (exif.Software) warnings.push('編集ソフトの情報があります。悪意ある改ざんを示すものではありません。');
             if (validPoint(exif) && distance(input,exif)>1000) warnings.push('写真の位置情報と投稿場所が1km以上離れています。');
