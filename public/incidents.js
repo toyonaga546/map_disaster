@@ -37,3 +37,23 @@ export function incidentTimeline(group) {
     .sort((a,b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id))
     .map(post => ({post, time:post.created_at, label:'投稿', note:post.description, image:post.image_url}));
 }
+
+// 一覧表示や検索条件でグループを絞り込み、最新投稿の新しい順へ並べ替える
+export function selectIncidentGroups(posts, { query = '', archive = false, now = Date.now() } = {}) {
+  const normalized = query.trim().toLowerCase();
+  return groupIncidents(posts, now)
+    .filter(group => (group.active.length === 0) === archive &&
+      (!normalized || group.posts.some(post => post.description.toLowerCase().includes(normalized))))
+    .sort((a, b) => {
+      const latestA = a.posts[a.posts.length - 1];
+      const latestB = b.posts[b.posts.length - 1];
+      return latestB.created_at.localeCompare(latestA.created_at) || latestA.id.localeCompare(latestB.id);
+    });
+}
+
+// 地図描画で対象にする投稿一覧と代表投稿（最新の投稿）を返す
+export function groupMapTarget(group, archive = false) {
+  const members = archive ? group.posts : group.active;
+  const representative = members[members.length - 1] || null;
+  return { members, representative };
+}

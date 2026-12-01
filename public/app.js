@@ -1,6 +1,6 @@
 import { postLifecycle } from './lifecycle.js';
 import { verificationSummary } from './verification-summary.js';
-import { groupIncidents, incidentTimeline, distanceMeters } from './incidents.js';
+import { groupIncidents, incidentTimeline, distanceMeters, selectIncidentGroups, groupMapTarget } from './incidents.js';
 
 const $ = id => document.getElementById(id);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -225,10 +225,10 @@ function bindIncidentInfo(layer, label, group) {
 }
 
 
-function renderIncidentAreas(visible, groups) {
-  const ids = new Set(visible.map(post => post.id));
-  for (const group of groups) {
-    const members = group.active.filter(post => ids.has(post.id));
+// 複数件の投稿が集まるインシデントについて、報告地点を囲む目安の円を描画する
+function renderIncidentAreas(visibleGroups, archive) {
+  for (const group of visibleGroups) {
+    const { members } = groupMapTarget(group, archive);
     if (members.length < 2) continue;
     const center = {
       latitude:members.reduce((sum,post) => sum + post.latitude, 0) / members.length,
@@ -237,7 +237,7 @@ function renderIncidentAreas(visible, groups) {
     const radius = Math.max(...members.map(post => distanceMeters(center, post))) + 30;
     const type = hazardTypes.get(group.category)?.[1] || '種類不明';
     const latest = members.reduce((a,b) => postLifecycle(a).confirmed_at > postLifecycle(b).confirmed_at ? a : b);
-    const label = type + ' · ' + members.length + '件 · 最終確認 ' + date(postLifecycle(latest).confirmed_at);
+    const label = (archive ? '履歴 · ' : '') + type + ' · ' + members.length + '件 · 最終確認 ' + date(postLifecycle(latest).confirmed_at);
     const area = L.circle([center.latitude,center.longitude], {
       radius, color:'#476b80', weight:2, dashArray:'6 5', fillOpacity:0.1
     });
@@ -245,14 +245,11 @@ function renderIncidentAreas(visible, groups) {
   }
 }
 
+// 一覧と地図上のマーカーを新しい順かつ最新の代表投稿で再描画する
 function renderFeed() {
-  const query=$('search').value.trim().toLowerCase();
+  const query = $('search').value;
   const archive = $('post-view').value === 'archive';
-  const groups = groupIncidents(posts);
-  const visibleGroups = groups.filter(group =>
-    (group.active.length === 0) === archive &&
-    group.posts.some(post => post.description.toLowerCase().includes(query)));
-  const visible = visibleGroups.flatMap(group => group.active);
+  const visibleGroups = selectIncidentGroups(posts, { query, archive });
   $('count').textContent = visibleGroups.length;
   $('feed').innerHTML = visibleGroups.length ? visibleGroups.map(group => {
     const latest = group.posts[group.posts.length - 1];
@@ -266,33 +263,32 @@ function renderFeed() {
   }).join('') : '<div class="empty"><h3>該当する投稿がありません</h3></div>';
   markers.clearLayers();
 
-  renderIncidentAreas(visible, groups);
-  for (const p of visible.filter(p => postLifecycle(p).status === 'active')) {
-    const group = groups.find(group => group.posts.some(post => post.id === p.id));
-    if (group?.active.length >= 2 && group.active[0].id !== p.id) continue;
-    const { symbol, level, label } = hazardDisplay(p);
-    const { genuine = 0, false: fake = 0 } = p.photo_votes || {};
-    const flagged = group?.active.some(post => {
+  renderIncidentAreas(visibleGroups, archive);
+  for (const group of visibleGroups) {
+    const { members, representative } = groupMapTarget(group, archive);
+    if (!representative) continue;
+    const { symbol, level, label } = hazardDisplay(representative);
+    const flagged = members.some(post => {
       const votes = post.photo_votes || {};
       return reachesVoteThreshold(votes.false || 0, (votes.genuine || 0) + (votes.false || 0));
-    }) || reachesVoteThreshold(fake, genuine + fake);
-    const markerLabel = flagged ? label + ' · 偽と判断した票が25％以上' : label;
+    });
+    const baseLabel = archive ? label + '（履歴）' : label;
+    const markerLabel = flagged ? baseLabel + ' · 偽と判断した票が25％以上' : baseLabel;
     const icon = L.divIcon({
       className: 'hazard-marker hazard-' + level + (flagged ? ' hazard-marker-flagged' : ''),
       html: '<span aria-hidden="true">' + symbol + '</span>',
       iconSize: [32, 32], iconAnchor: [16, 32], tooltipAnchor: [0, -28]
     });
-    const members = group?.active || [p];
     const point = [members.reduce((sum,post) => sum + post.latitude,0) / members.length,
       members.reduce((sum,post) => sum + post.longitude,0) / members.length];
     const marker = L.marker(point, { icon, title: markerLabel });
-    if (group && group.posts.length > 1) {
+    if (group.posts.length > 1) {
       const latest = members.reduce((a,b) => postLifecycle(a).confirmed_at > postLifecycle(b).confirmed_at ? a : b);
       const summary = markerLabel + ' · ' + members.length + '件 · 最終確認 ' + date(postLifecycle(latest).confirmed_at);
       bindIncidentInfo(marker, summary, group).addTo(markers);
     } else {
       marker.bindTooltip(markerLabel, {direction:'top'})
-        .on('click', () => showDetail(p.id)).addTo(markers);
+        .on('click', () => showDetail(representative.id)).addTo(markers);
     }
   }
 }
