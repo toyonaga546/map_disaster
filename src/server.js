@@ -60,8 +60,8 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
   const fail = (status, message) => Object.assign(new Error(message), { status });
   async function body(req) {
     const chunks = []; let size = 0;
-    // Cloud Functions has already consumed the stream and keeps the bytes in rawBody.
-    for await (const chunk of Buffer.isBuffer(req.rawBody) ? [req.rawBody] : req) { size += chunk.length; if(size > 12_000_000) throw fail(413,'送信データが大きすぎます。写真は8MB以下にしてください。'); chunks.push(chunk); }
+    // Cloud Functionsの10MBリクエスト上限に収めるためJSON全体は9MB以下に制限する
+    for await (const chunk of Buffer.isBuffer(req.rawBody) ? [req.rawBody] : req) { size += chunk.length; if(size > 9_000_000) throw fail(413,'送信データが大きすぎます。写真は6MB以下にしてください。'); chunks.push(chunk); }
     try { return JSON.parse(Buffer.concat(chunks)); } catch { throw fail(400,'JSON形式が不正です。'); }
   }
   const handler = async (req, res) => {
@@ -93,7 +93,8 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         const gpsSamples = samples.filter(s => Math.abs(clockBase - s.recorded_at) <= 120000);
         if (typeof input.image !== 'string' || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(input.image)) throw fail(400,'JPEG・PNG・WebP写真を選択してください。');
         const raw = Buffer.from(input.image.split(',')[1], 'base64');
-        if (!raw.length || raw.length > 8_000_000) throw fail(413,'写真は8MB以下にしてください。');
+        // Base64化してもCloud Functionsの上限内に収まるよう写真本体は6MB以下にする
+        if (!raw.length || raw.length > 6_000_000) throw fail(413,'写真は6MB以下にしてください。');
         let processed;
         let mimeType;
         try {
@@ -229,7 +230,13 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
       const content = await readFile(file).catch(()=>{throw fail(404,'見つかりません。');});
       const types={'.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.jpg':'image/jpeg'};
       res.writeHead(200,{'Content-Type':types[path.extname(file)]}); res.end(req.method==='HEAD'?undefined:content);
-    } catch (e) { if (!res.headersSent) json(res,e.status || 500,{error:e.status?e.message:'サーバー処理に失敗しました。'}); else res.end(); }
+    } catch (e) {
+      // ボディ読取を途中で打ち切った場合に接続再利用で壊れないよう明示的に閉じる
+      if (!res.headersSent) {
+        if (e.status === 413) res.setHeader('Connection', 'close');
+        json(res,e.status || 500,{error:e.status?e.message:'サーバー処理に失敗しました。'});
+      } else res.end();
+    }
   };
   return {server:http.createServer(handler),handler,db:store.db,store,images,runAnalysis};
 }

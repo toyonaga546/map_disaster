@@ -341,7 +341,7 @@ $('return-compose').onclick=()=>{picking=false;$('return-compose').hidden=true;$
 $('photo').onchange=()=>{
   imageData=null;const file=$('photo').files[0];
   if(!file)return;
-  if(file.size>8_000_000){$('photo').value='';$('preview').hidden=true;toast('写真は8MB以下にしてください。');return;}
+  if(file.size>6_000_000){$('photo').value='';$('preview').hidden=true;toast('写真は6MB以下にしてください。');return;}
   if(previewURL)URL.revokeObjectURL(previewURL);
   previewURL=URL.createObjectURL(file);$('preview').src=previewURL;$('preview').hidden=false;
 };
@@ -365,6 +365,7 @@ $('post-form').onsubmit=async event=>{
   event.preventDefault();const button=$('submit-post');button.disabled=true;button.textContent='投稿を保存中…';
   try{
     const file=$('photo').files[0];if(!file)throw new Error('写真を選択してください。');
+    if(file.size>6_000_000)throw new Error('写真は6MB以下にしてください。');
     imageData=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('写真を読み込めません。'));reader.readAsDataURL(file);});
     stopGPS();
     // サーバーとの時計差で弾かれないよう送信時の端末時刻も併せて送る

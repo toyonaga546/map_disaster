@@ -120,6 +120,15 @@ test('端末時計がサーバーとずれていても投稿を受理し、基�
   await request('/api/posts/'+skewed.body.post.id,'DELETE',null,skewed.body.management_token);
   await request('/api/posts/'+stale.body.post.id,'DELETE',null,stale.body.management_token);
 });
+test('6MBを超える写真と9MBを超える送信データは413で拒否する',async()=>{
+  const input=await fixture();
+  // 6MB超の画像はデコード後のサイズ検査で拒否する
+  const overPhoto={...input,image:'data:image/jpeg;base64,'+Buffer.alloc(6_000_001).toString('base64')};
+  assert.equal((await request('/api/posts','POST',overPhoto)).status,413);
+  // 7MBの画像をBase64化した約9.3MBの送信データはリクエストボディ上限で拒否する
+  const overBody={...input,image:'data:image/jpeg;base64,'+Buffer.alloc(7_000_000).toString('base64')};
+  assert.equal((await request('/api/posts','POST',overBody)).status,413);
+});
 test('同一地点履歴とAI未設定状態を表示しDB再オープン後も保存される',async()=>{
   const a=(await request('/api/posts','POST',await fixture())).body.post;
   const b=(await request('/api/posts','POST',await fixture())).body.post;
