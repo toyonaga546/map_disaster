@@ -27,8 +27,9 @@ export function verificationSummary(post) {
   }
   const time = photoTime(post);
   const future = time.status === 'future' || exifWarnings.some(warning => warning.includes('撮影日時が投稿日時より未来です'));
-  const timeLabel = future ? '時刻に問題あり' : time.status === 'known' && time.timezone_verified
-    ? ({consistent:'時刻に問題なし',attention:'時刻に問題あり'}[location.status] || '時刻は不明') : '時刻は不明';
+  // Missing GPS does not make a readable camera timestamp unknown.
+  const timeLabel = future ? '時刻に問題あり' : time.status === 'known'
+    ? (location.status === 'attention' ? '時刻に問題あり' : '時刻に問題なし') : '時刻は不明';
   if (timeLabel === '時刻に問題あり') warnings.push(timeLabel);
   if (provenance === 'invalid') warnings.push('画像に付いた記録と画像の整合性を確認できませんでした。');
   if (post.synthid_review?.result === 'detected') {

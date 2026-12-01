@@ -270,7 +270,7 @@ function photoLocationHTML(post) {
   const result=assessPhotoLocation(post);
   return '<section class="verification-block"><strong>⌖ GPS・撮影日時 · '+escape(result.label)+
     '</strong><p>'+escape(photoTimeLabel(post))+'</p><p>'+escape(result.reason)+
-    '</p><small>撮影時刻から投稿時点までを比較します。閲覧者の現在地は使いません。日時不明・未来・時差未確認の場合は時間による緩和を行いません。古い写真は表示順位を下げ、撮影時刻を表示期限の起点にします。</small></section>';
+    '</p><small>撮影時刻から投稿時点までを比較します。閲覧者の現在地は使いません。日時不明・未来の場合は時間による緩和を行いません。時差情報のない撮影日時は日本時間として参考評価します。古い写真は表示順位を下げ、撮影時刻を表示期限の起点にします。</small></section>';
 }
 function gpsLabel(p) {const result=assessPhotoLocation(p);return result.status==='consistent'?'位置・時刻：参考範囲内':result.status==='attention'?'位置・時刻：注意が必要':'位置・時刻：判定不可';}
 // 周辺画像との比較結果であることを明示したAI比較ラベルを返す

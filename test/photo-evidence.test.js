@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import {captureMetadata} from '../src/photo-metadata.js';
-import {assessPhotoLocation,comparePhotoFreshness,photoTime} from '../public/photo-evidence.js';
+import {assessPhotoLocation,comparePhotoFreshness,photoTime,photoTimeLabel} from '../public/photo-evidence.js';
 import {verificationSummary} from '../public/verification-summary.js';
 import {postLifecycle} from '../public/lifecycle.js';
 import {groupIncidents,groupMapTarget,selectIncidentGroups,incidentTimeline} from '../public/incidents.js';
@@ -41,10 +41,9 @@ test('時速40kmの境界と経過時間による緩和を評価し、現在地�
   assert.equal(assessPhotoLocation({...p,gps:{...p.gps,current_distance:5000,current_accuracy:10}}).status,'attention');
   assert.equal(assessPhotoLocation({...p,gps:{...p.gps,motion_anomaly:true}}).status,'attention');
 });
-test('撮影日時不明・未来・時差未確認・GPS不明は時間で緩和しない',()=>{
+test('撮影日時不明・未来・GPS不明は時間で緩和しない',()=>{
   const p=post('one',60,5000);
-  for(const metadata of [{},{taken_at_local:'2026-12-01 02:00:00',taken_at_timezone:'unknown'},
-    {taken_at:p.metadata.taken_at},{taken_at:new Date(now+60000).toISOString(),taken_at_timezone:'offset'}]) {
+  for(const metadata of [{},{taken_at:new Date(now+60000).toISOString(),taken_at_timezone:'offset'}]) {
     const result=assessPhotoLocation({...p,metadata});
     assert.equal(result.allowance_meters,310);assert.equal(result.status,'attention');
     assert.equal(assessPhotoLocation({...p,metadata,gps:{status:'consistent',distance:10,accuracy:10}}).status,'unknown');
@@ -56,6 +55,27 @@ test('撮影日時不明・未来・時差未確認・GPS不明は時間で緩�
   assert.equal(future.tone,'attention');
   assert.ok(future.notes.includes('時刻に問題あり'));
 });
+test('読める撮影日時は時差なしでも日本時間で評価し、GPSなしを時刻不明にしない',()=>{
+  const p={...post('no-offset',60,5000),metadata:{taken_at_local:'2026-12-01 11:00:00',taken_at_timezone:'unknown'}};
+  const time=photoTime(p);
+  assert.equal(time.status,'known');
+  assert.equal(time.taken_at,'2026-12-01T02:00:00.000Z');
+  assert.equal(time.timezone_assumed,true);
+  assert.equal(time.timezone_verified,false);
+  assert.match(photoTimeLabel(p),/11:00:00.*日本時間として評価/);
+  assert.equal(assessPhotoLocation(p).allowance_meters,40310);
+  assert.equal(assessPhotoLocation(p).status,'consistent');
+  assert.match(assessPhotoLocation(p).reason,/日本時間/);
+  assert.ok(verificationSummary(p).notes.includes('時刻に問題なし'));
+  assert.ok(verificationSummary({...p,gps:{status:'unknown'}}).notes.includes('時刻に問題なし'));
+  const legacy=post('legacy',60,5000);delete legacy.metadata.taken_at_timezone;
+  assert.equal(assessPhotoLocation(legacy).status,'consistent');
+  assert.ok(verificationSummary(legacy).notes.includes('時刻に問題なし'));
+  const future={...p,metadata:{taken_at_local:'2026-12-01 12:01:00',taken_at_timezone:'unknown'}};
+  assert.ok(verificationSummary(future).notes.includes('時刻に問題あり'));
+  for(const taken_at_local of ['2026-02-30 11:00:00','broken'])
+    assert.ok(verificationSummary({...p,metadata:{taken_at_local}}).notes.includes('時刻は不明'));
+});
 test('総評は時刻を三択の一言にし、計算理由や撮影日時を重複表示しない',()=>{
   const p={...post('one',1,5000),provenance:{status:'ai_generated'}};
   const result=verificationSummary(p);
@@ -66,7 +86,7 @@ test('総評は時刻を三択の一言にし、計算理由や撮影日時を�
   const older=verificationSummary(post('older',60,5000));
   assert.ok(!older.notes.some(note=>note==='投稿時の位置情報と、指定された場所の整合性に注意が必要です。'));
   assert.ok(older.notes.includes('時刻に問題なし'));
-  const unknown=verificationSummary({...p,metadata:{taken_at_local:'2026-12-01 15:36:07',taken_at_timezone:'unknown'}});
+  const unknown=verificationSummary({...p,metadata:{}});
   assert.ok(unknown.notes.includes('時刻は不明'));
   for(const summary of [result,older,unknown])
     assert.equal(summary.notes.filter(note=>['時刻に問題あり','時刻に問題なし','時刻は不明'].includes(note)).length,1);
@@ -96,7 +116,7 @@ test('実際のEXIF付き画像から投稿し、APIの評価・一覧・詳細�
   await new Promise((resolve,reject)=>{app.server.once('error',reject);app.server.listen(0,'127.0.0.1',resolve);});
   const base='http://127.0.0.1:'+app.server.address().port;
   async function submit(minutes,withOffset=true) {
-    const date=new Date(Date.now()-minutes*60000).toISOString().slice(0,19).replace(/-/g,':').replace('T',' ');
+    const date=new Date(Date.now()-minutes*60000+(withOffset?0:9*3600000)).toISOString().slice(0,19).replace(/-/g,':').replace('T',' ');
     const bytes=await sharp({create:{width:8,height:8,channels:3,background:'#456'}}).jpeg()
       .withExif({IFD2:{DateTimeOriginal:date,...(withOffset?{OffsetTimeOriginal:'+00:00'}:{})}}).toBuffer();
     const response=await fetch(base+'/api/posts',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -106,11 +126,12 @@ test('実際のEXIF付き画像から投稿し、APIの評価・一覧・詳細�
     assert.equal(response.status,201);return (await response.json()).post;
   }
   try{
-    const fresh=await submit(2),old=await submit(30),unknown=await submit(30,false);
+    const fresh=await submit(2),old=await submit(30),unknown=await submit(40,false);
     assert.equal(fresh.photo_location.status,'attention');
     assert.equal(old.photo_location.status,'consistent');
     assert.equal(unknown.metadata.taken_at_timezone,'unknown');
-    assert.equal(unknown.photo_location.status,'attention');
+    assert.equal(unknown.photo_location.status,'consistent');
+    assert.ok(verificationSummary(unknown).notes.includes('時刻に問題なし'));
     const listed=await (await fetch(base+'/api/posts')).json();
     assert.deepEqual(listed.map(p=>p.id),[fresh.id,old.id,unknown.id]);
     assert.ok(!JSON.stringify(listed).includes('gps_samples'));
