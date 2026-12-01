@@ -1,6 +1,6 @@
 import { postLifecycle } from './lifecycle.js';
 import { verificationSummary } from './verification-summary.js';
-import { groupIncidents, incidentTimeline, distanceMeters } from './incidents.js';
+import { groupIncidents, incidentTimeline, distanceMeters, selectIncidentGroups, groupMapTarget } from './incidents.js';
 
 const $ = id => document.getElementById(id);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -293,10 +293,10 @@ function bindIncidentInfo(layer, label, group) {
 }
 
 
-function renderIncidentAreas(visible, groups) {
-  const ids = new Set(visible.map(post => post.id));
-  for (const group of groups) {
-    const members = group.active.filter(post => ids.has(post.id));
+// 複数件の投稿が集まるインシデントについて、報告地点を囲む目安の円を描画する
+function renderIncidentAreas(visibleGroups, archive) {
+  for (const group of visibleGroups) {
+    const { members } = groupMapTarget(group, archive);
     if (members.length < 2) continue;
     const center = {
       latitude:members.reduce((sum,post) => sum + post.latitude, 0) / members.length,
@@ -305,7 +305,7 @@ function renderIncidentAreas(visible, groups) {
     const radius = Math.max(...members.map(post => distanceMeters(center, post))) + 30;
     const type = hazardTypes.get(group.category)?.[1] || '種類不明';
     const latest = members.reduce((a,b) => postLifecycle(a).confirmed_at > postLifecycle(b).confirmed_at ? a : b);
-    const label = type + ' · ' + members.length + '件 · 最終確認 ' + date(postLifecycle(latest).confirmed_at);
+    const label = (archive ? '履歴 · ' : '') + type + ' · ' + members.length + '件 · 最終確認 ' + date(postLifecycle(latest).confirmed_at);
     const area = L.circle([center.latitude,center.longitude], {
       radius, color:'#476b80', weight:2, dashArray:'6 5', fillOpacity:0.1
     });
@@ -313,14 +313,11 @@ function renderIncidentAreas(visible, groups) {
   }
 }
 
+// 一覧と地図上のマーカーを新しい順かつ最新の代表投稿で再描画する
 function renderFeed() {
-  const query=$('search').value.trim().toLowerCase();
+  const query = $('search').value;
   const archive = $('post-view').value === 'archive';
-  const groups = groupIncidents(posts);
-  const visibleGroups = groups.filter(group =>
-    (group.active.length === 0) === archive &&
-    group.posts.some(post => post.description.toLowerCase().includes(query)));
-  const visible = visibleGroups.flatMap(group => group.active);
+  const visibleGroups = selectIncidentGroups(posts, { query, archive });
   $('count').textContent = visibleGroups.length;
   $('feed').innerHTML = visibleGroups.length ? visibleGroups.map(group => {
     const latest = group.posts[group.posts.length - 1];
@@ -334,33 +331,32 @@ function renderFeed() {
   }).join('') : '<div class="empty"><h3>該当する投稿がありません</h3></div>';
   markers.clearLayers();
 
-  renderIncidentAreas(visible, groups);
-  for (const p of visible.filter(p => postLifecycle(p).status === 'active')) {
-    const group = groups.find(group => group.posts.some(post => post.id === p.id));
-    if (group?.active.length >= 2 && group.active[0].id !== p.id) continue;
-    const { symbol, level, label } = hazardDisplay(p);
-    const { genuine = 0, false: fake = 0 } = p.photo_votes || {};
-    const flagged = group?.active.some(post => {
+  renderIncidentAreas(visibleGroups, archive);
+  for (const group of visibleGroups) {
+    const { members, representative } = groupMapTarget(group, archive);
+    if (!representative) continue;
+    const { symbol, level, label } = hazardDisplay(representative);
+    const flagged = members.some(post => {
       const votes = post.photo_votes || {};
       return reachesVoteThreshold(votes.false || 0, (votes.genuine || 0) + (votes.false || 0));
-    }) || reachesVoteThreshold(fake, genuine + fake);
-    const markerLabel = flagged ? label + ' · 偽と判断した票が25％以上' : label;
+    });
+    const baseLabel = archive ? label + '（履歴）' : label;
+    const markerLabel = flagged ? baseLabel + ' · 偽と判断した票が25％以上' : baseLabel;
     const icon = L.divIcon({
       className: 'hazard-marker hazard-' + level + (flagged ? ' hazard-marker-flagged' : ''),
       html: '<span aria-hidden="true">' + symbol + '</span>',
       iconSize: [32, 32], iconAnchor: [16, 32], tooltipAnchor: [0, -28]
     });
-    const members = group?.active || [p];
     const point = [members.reduce((sum,post) => sum + post.latitude,0) / members.length,
       members.reduce((sum,post) => sum + post.longitude,0) / members.length];
     const marker = L.marker(point, { icon, title: markerLabel });
-    if (group && group.posts.length > 1) {
+    if (group.posts.length > 1) {
       const latest = members.reduce((a,b) => postLifecycle(a).confirmed_at > postLifecycle(b).confirmed_at ? a : b);
       const summary = markerLabel + ' · ' + members.length + '件 · 最終確認 ' + date(postLifecycle(latest).confirmed_at);
       bindIncidentInfo(marker, summary, group).addTo(markers);
     } else {
       marker.bindTooltip(markerLabel, {direction:'top'})
-        .on('click', () => showDetail(p.id)).addTo(markers);
+        .on('click', () => showDetail(representative.id)).addTo(markers);
     }
   }
 }
@@ -378,6 +374,7 @@ $('feed').onclick = event => {
 };
 function setPoint(lat,lng){$('latitude').value=lat.toFixed(6);$('longitude').value=lng.toFixed(6);if(pickingPin)map.removeLayer(pickingPin);pickingPin=L.circleMarker([lat,lng],{radius:12,color:'#245748',weight:3,fillOpacity:.25}).addTo(map);}
 function stopGPS(){if(watch!==null)navigator.geolocation.clearWatch(watch);watch=null;clearTimeout(gpsTimer);}
+// 最大30秒間GPSを継続取得し、一時エラーや無移動タイムアウトで取得済みデータを失わないようにする
 function startGPS(){
   stopGPS(); samples=[];
   if(!navigator.geolocation){$('gps-state').textContent='このブラウザはGPSを利用できません。場所は手動で指定できます。';return;}
@@ -386,7 +383,15 @@ function startGPS(){
     samples.push({latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy,recorded_at:position.timestamp});samples=samples.slice(-120);
     if(samples.length===1&&!manualPoint){setPoint(position.coords.latitude,position.coords.longitude);map.setView([position.coords.latitude,position.coords.longitude],16);}
     $('gps-state').textContent=`取得中：${samples.length}件 / 測位精度 約${Math.round(position.coords.accuracy)}m`;
-  },error=>{stopGPS();$('gps-state').textContent=error.code===1?'位置情報は許可されていません。判定不可として投稿できます。':'位置情報を取得できません。場所は手動で指定できます。';},{enableHighAccuracy:true,maximumAge:0,timeout:10000});
+  },error=>{
+    if(error.code===1){
+      stopGPS();
+      $('gps-state').textContent='位置情報は許可されていません。判定不可として投稿できます。';
+      return;
+    }
+    // すでに測位済みの場合は取得中表示を維持し、30秒タイマーまで継続待機する
+    if(!samples.length)$('gps-state').textContent='位置情報を取得できません。場所は手動で指定できます。';
+  },{enableHighAccuracy:true,maximumAge:0,timeout:30000});
   gpsTimer=setTimeout(()=>{stopGPS();$('gps-state').textContent=samples.length?`取得完了：${samples.length}件（30秒）`:'取得できませんでした。場所は手動で指定できます。';},30000);
 }
 $('new-post').onclick=()=>{
@@ -404,7 +409,7 @@ $('return-compose').onclick=()=>{picking=false;$('return-compose').hidden=true;$
 $('photo').onchange=()=>{
   imageData=null;const file=$('photo').files[0];
   if(!file)return;
-  if(file.size>8_000_000){$('photo').value='';$('preview').hidden=true;toast('写真は8MB以下にしてください。');return;}
+  if(file.size>6_000_000){$('photo').value='';$('preview').hidden=true;toast('写真は6MB以下にしてください。');return;}
   if(previewURL)URL.revokeObjectURL(previewURL);
   previewURL=URL.createObjectURL(file);$('preview').src=previewURL;$('preview').hidden=false;
 };
@@ -428,10 +433,13 @@ $('post-form').onsubmit=async event=>{
   event.preventDefault();const button=$('submit-post');button.disabled=true;button.textContent='投稿を保存中…';
   try{
     const file=$('photo').files[0];if(!file)throw new Error('写真を選択してください。');
+    if(file.size>6_000_000)throw new Error('写真は6MB以下にしてください。');
     imageData=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('写真を読み込めません。'));reader.readAsDataURL(file);});
     stopGPS();
-    const freshSamples=samples.filter(s=>Date.now()-s.recorded_at<=120000);
-    const result=await api('/api/posts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({description:$('description').value,latitude:Number($('latitude').value),longitude:Number($('longitude').value),samples:freshSamples,image:imageData,ai_consent:true,hazard_consent:true})});
+    // サーバーとの時計差で弾かれないよう送信時の端末時刻も併せて送る
+    const clientNow=Date.now();
+    const freshSamples=samples.filter(s=>Math.abs(clientNow-s.recorded_at)<=120000);
+    const result=await api('/api/posts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({description:$('description').value,latitude:Number($('latitude').value),longitude:Number($('longitude').value),samples:freshSamples,client_now:clientNow,image:imageData,ai_consent:true,hazard_consent:true})});
     const link=`${location.origin}/#manage=${result.post.id}.${result.management_token}`;
     $('compose').close();posts.unshift(result.post);renderFeed();await showDetail(result.post.id);
     if(!$('detail').open){$('detail-content').textContent='投稿は保存されました。詳細は後ほど開き直してください。';$('detail').showModal();}

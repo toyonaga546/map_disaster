@@ -60,8 +60,8 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
   const fail = (status, message) => Object.assign(new Error(message), { status });
   async function body(req) {
     const chunks = []; let size = 0;
-    // Cloud Functions has already consumed the stream and keeps the bytes in rawBody.
-    for await (const chunk of Buffer.isBuffer(req.rawBody) ? [req.rawBody] : req) { size += chunk.length; if(size > 12_000_000) throw fail(413,'送信データが大きすぎます。写真は8MB以下にしてください。'); chunks.push(chunk); }
+    // Cloud Functionsの10MBリクエスト上限に収めるためJSON全体は9MB以下に制限する
+    for await (const chunk of Buffer.isBuffer(req.rawBody) ? [req.rawBody] : req) { size += chunk.length; if(size > 9_000_000) throw fail(413,'送信データが大きすぎます。写真は6MB以下にしてください。'); chunks.push(chunk); }
     try { return JSON.parse(Buffer.concat(chunks)); } catch { throw fail(400,'JSON形式が不正です。'); }
   }
   const handler = async (req, res) => {
@@ -83,13 +83,18 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         const input = await body(req);
         if (!validPoint(input) || typeof input.description !== 'string' || !input.description.trim() || input.description.length > 2000) throw fail(400,'場所と1〜2000文字の説明文が必要です。');
         if (!Array.isArray(input.samples) || input.samples.length > 120) throw fail(400,'GPSデータが不正です。');
+        if (input.client_now !== undefined && !Number.isFinite(input.client_now)) throw fail(400,'GPSデータが不正です。');
         const now = Date.now();
         const samples = input.samples;
-        if (samples.some(s => !validPoint(s) || !Number.isFinite(s.accuracy) || s.accuracy < 0 || !Number.isFinite(s.recorded_at) || Math.abs(now-s.recorded_at)>120000)) throw fail(400,'GPSデータが不正です。');
+        if (samples.some(s => !validPoint(s) || !Number.isFinite(s.accuracy) || s.accuracy < 0 || !Number.isFinite(s.recorded_at))) throw fail(400,'GPSデータが不正です。');
         if (samples.length && Math.max(...samples.map(s=>s.recorded_at))-Math.min(...samples.map(s=>s.recorded_at)) > 31000) throw fail(400,'GPS取得は30秒以内です。');
+        // 端末時計のズレで投稿自体を拒否しないよう送信時刻基準で直近測位だけ評価対象にする
+        const clockBase = Number.isFinite(input.client_now) ? input.client_now : now;
+        const gpsSamples = samples.filter(s => Math.abs(clockBase - s.recorded_at) <= 120000);
         if (typeof input.image !== 'string' || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(input.image)) throw fail(400,'JPEG・PNG・WebP写真を選択してください。');
         const raw = Buffer.from(input.image.split(',')[1], 'base64');
-        if (!raw.length || raw.length > 8_000_000) throw fail(413,'写真は8MB以下にしてください。');
+        // Base64化してもCloud Functionsの上限内に収まるよう写真本体は6MB以下にする
+        if (!raw.length || raw.length > 6_000_000) throw fail(413,'写真は6MB以下にしてください。');
         let processed;
         let mimeType;
         try {
@@ -128,9 +133,9 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
             view = { info:null, images:null }; streetview = { status:'unavailable', reason:'ストリートビュー画像を保存できませんでした。' };
           }
         }
-        const post = { id, latitude:input.latitude, longitude:input.longitude, description:input.description.trim(), created_at:new Date().toISOString(), image_url:`/images/${id}.jpg`, image_storage:images.driver, gps:gpsResult(input,samples), metadata, provenance, streetview, ai:{status:'pending',result:'unknown',reason:'未検証・解析待ち'} };
+        const post = { id, latitude:input.latitude, longitude:input.longitude, description:input.description.trim(), created_at:new Date().toISOString(), image_url:`/images/${id}.jpg`, image_storage:images.driver, gps:gpsResult(input,gpsSamples), metadata, provenance, streetview, ai:{status:'pending',result:'unknown',reason:'未検証・解析待ち'} };
         if (input.hazard_consent === true) post.hazard = pendingHazard();
-        try { await store.create(post,{token_hash:hash(token).toString('hex'),gps_samples:samples,ai_consent:input.ai_consent===true}); }
+        try { await store.create(post,{token_hash:hash(token).toString('hex'),gps_samples:gpsSamples,ai_consent:input.ai_consent===true}); }
         catch (e) {
           await images.delete(id).catch(()=>console.error('投稿失敗後の写真の削除に失敗しました。'));
           await Promise.all(streetviewVariants(streetview).map(v=>images.delete(id,v))).catch(()=>console.error('投稿失敗後のストリートビュー画像の削除に失敗しました。'));
@@ -236,7 +241,13 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
       const content = await readFile(file).catch(()=>{throw fail(404,'見つかりません。');});
       const types={'.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.jpg':'image/jpeg'};
       res.writeHead(200,{'Content-Type':types[path.extname(file)]}); res.end(req.method==='HEAD'?undefined:content);
-    } catch (e) { if (!res.headersSent) json(res,e.status || 500,{error:e.status?e.message:'サーバー処理に失敗しました。'}); else res.end(); }
+    } catch (e) {
+      // ボディ読取を途中で打ち切った場合に接続再利用で壊れないよう明示的に閉じる
+      if (!res.headersSent) {
+        if (e.status === 413) res.setHeader('Connection', 'close');
+        json(res,e.status || 500,{error:e.status?e.message:'サーバー処理に失敗しました。'});
+      } else res.end();
+    }
   };
   return {server:http.createServer(handler),handler,db:store.db,store,images,runAnalysis};
 }

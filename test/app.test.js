@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import sharp from 'sharp';
 import { createApp } from '../src/server.js';
 import { gpsResult, distance, priority } from '../src/domain.js';
@@ -102,6 +103,31 @@ test('不正な座標・画像・GPSと異なるオリジンを拒否',async()=>
   const input=await fixture();
   for(const change of [{latitude:91},{description:''},{image:'data:image/svg+xml;base64,PHN2Zz4='},{samples:[{latitude:0,longitude:0,accuracy:-1,recorded_at:Date.now()}]}])assert.equal((await request('/api/posts','POST',{...input,...change})).status,400);
   const response=await fetch(base+'/api/posts',{method:'POST',headers:{'Content-Type':'application/json',Origin:'https://attacker.example'},body:JSON.stringify(input)});assert.equal(response.status,403);
+});
+test('端末時計がサーバーとずれていても投稿を受理し、基準時刻から離れた測位だけでは拒否しない',async()=>{
+  const input=await fixture();
+  const skewedNow=Date.now()-3_600_000;
+  const skewed=await request('/api/posts','POST',{...input,client_now:skewedNow,samples:[{latitude:35.68,longitude:139.76,accuracy:10,recorded_at:skewedNow}]});
+  assert.equal(skewed.status,201);
+  assert.equal(skewed.body.post.gps.status,'consistent');
+
+  // client_nowが無くサーバー時刻と大きく離れた測位でも投稿は保存しGPSのみ判定不可にする
+  const stale=await request('/api/posts','POST',{...input,samples:[{latitude:35.68,longitude:139.76,accuracy:10,recorded_at:skewedNow}]});
+  assert.equal(stale.status,201);
+  assert.equal(stale.body.post.gps.status,'unknown');
+
+  assert.equal((await request('/api/posts','POST',{...input,client_now:'invalid'})).status,400);
+  await request('/api/posts/'+skewed.body.post.id,'DELETE',null,skewed.body.management_token);
+  await request('/api/posts/'+stale.body.post.id,'DELETE',null,stale.body.management_token);
+});
+test('6MBを超える写真と9MBを超える送信データは413で拒否する',async()=>{
+  const input=await fixture();
+  // 6MB超の画像はデコード後のサイズ検査で拒否する
+  const overPhoto={...input,image:'data:image/jpeg;base64,'+Buffer.alloc(6_000_001).toString('base64')};
+  assert.equal((await request('/api/posts','POST',overPhoto)).status,413);
+  // 7MBの画像をBase64化した約9.3MBの送信データはリクエストボディ上限で拒否する
+  const overBody={...input,image:'data:image/jpeg;base64,'+Buffer.alloc(7_000_000).toString('base64')};
+  assert.equal((await request('/api/posts','POST',overBody)).status,413);
 });
 test('同一地点履歴とAI未設定状態を表示しDB再オープン後も保存される',async()=>{
   const a=(await request('/api/posts','POST',await fixture())).body.post;
@@ -261,5 +287,48 @@ test('表示期限は種類別で、期限ちょうどに履歴へ移り、解�
   const post = {created_at:new Date(start).toISOString(),last_confirmed_at:new Date(start+3600000).toISOString()};
   assert.equal(postLifecycle(post,start+24*3600000).status,'active');
   assert.equal(postLifecycle({...post,resolved_at:new Date(start).toISOString()},start).status,'resolved');
+});
+
+test('GPS取得は30秒タイムアウトで継続し、一時エラーで取得済みデータを失わない', async () => {
+  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function stopGPS()');
+  const end = source.indexOf("$('new-post').onclick", start);
+  let onSuccess, onError, watchOptions, timerCallback, clearedWatch = false, clearedTimer = false;
+  const gpsState = { textContent: '' };
+  const context = {
+    watch: null, gpsTimer: null, samples: [], manualPoint: false,
+    $: id => id === 'gps-state' ? gpsState : null,
+    setPoint: () => {}, map: { setView: () => {} },
+    setTimeout: (fn) => { timerCallback = fn; return 99; },
+    clearTimeout: () => { clearedTimer = true; },
+    navigator: { geolocation: {
+      watchPosition: (ok, err, opts) => { onSuccess = ok; onError = err; watchOptions = opts; return 1; },
+      clearWatch: () => { clearedWatch = true; }
+    } }
+  };
+  vm.createContext(context);
+  vm.runInContext(source.slice(start, end) + 'startGPS();', context);
+  assert.equal(watchOptions.timeout, 30000);
+
+  onSuccess({ coords: { latitude: 35.68, longitude: 139.76, accuracy: 12 }, timestamp: 1000 });
+  assert.equal(context.samples.length, 1);
+  assert.match(gpsState.textContent, /取得中：1件/);
+
+  // 一時エラーやタイムアウトが発生しても取得済みデータを維持して待機を続ける
+  onError({ code: 3 });
+  assert.equal(clearedWatch, false);
+  assert.match(gpsState.textContent, /取得中：1件/);
+
+  timerCallback();
+  assert.equal(clearedWatch, true);
+  assert.equal(gpsState.textContent, '取得完了：1件（30秒）');
+
+  // 許可拒否のときだけ即時に監視を停止する
+  clearedWatch = false;
+  vm.runInContext('startGPS();', context);
+  onError({ code: 1 });
+  assert.equal(clearedWatch, true);
+  assert.equal(clearedTimer, true);
+  assert.match(gpsState.textContent, /許可されていません/);
 });
 
