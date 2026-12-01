@@ -17,6 +17,14 @@ export function verificationSummary(post) {
     warnings.push('写真の建物や道路が、投稿場所の周辺画像と一致しない可能性があります。');
   }
   if (gps === 'attention') warnings.push('投稿時の位置情報と、指定された場所の整合性に注意が必要です。');
+  // サーバー（src/server.js）が保存するEXIF警告の文言で判定する。既存の投稿にも適用するため。
+  const exifWarnings = Array.isArray(post.metadata?.warnings) ? post.metadata.warnings : [];
+  if (exifWarnings.some(warning => warning.includes('写真の位置情報と投稿場所が1km以上離れています'))) {
+    warnings.push('写真に記録された撮影場所が、投稿場所から1km以上離れています。');
+  }
+  if (exifWarnings.some(warning => warning.includes('撮影日時が投稿日時より未来です'))) {
+    warnings.push('写真に記録された撮影日時が、投稿日時より後になっています。端末の時計やタイムゾーンのずれの可能性もあります。');
+  }
   if (provenance === 'invalid') warnings.push('画像に付いた記録と画像の整合性を確認できませんでした。');
   if (post.synthid_review?.result === 'detected') {
     warnings.push('投稿者は、公式ツールでAIの電子透かしを検出したと報告しています。');
