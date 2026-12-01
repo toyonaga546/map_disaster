@@ -54,17 +54,22 @@ test('撮影日時不明・未来・時差未確認・GPS不明は時間で緩�
   assert.equal(photoTime({...p,metadata:{taken_at:'broken'}}).status,'unknown');
   const future=verificationSummary({...post('future',-1,10),gps:{status:'consistent',distance:10,accuracy:10}});
   assert.equal(future.tone,'attention');
-  assert.ok(future.notes.some(note=>note.includes('撮影日時が、投稿日時より後')));
+  assert.ok(future.notes.includes('時刻に問題あり'));
 });
-test('総評に指定の注意文と計算理由を表示し、従来のGPS矛盾なしを同時表示しない',()=>{
+test('総評は時刻を三択の一言にし、計算理由や撮影日時を重複表示しない',()=>{
   const p={...post('one',1,5000),provenance:{status:'ai_generated'}};
   const result=verificationSummary(p);
   assert.ok(result.notes.includes('投稿時の位置情報と、指定された場所の整合性に注意が必要です。'));
-  assert.ok(result.notes.some(note=>note.includes('時速40km')));
+  assert.ok(result.notes.includes('時刻に問題あり'));
+  assert.ok(!result.notes.some(note=>/時速40km|許容距離|^撮影 /.test(note)));
   assert.ok(!result.notes.some(note=>note.includes('大きな矛盾は見つかりません')));
   const older=verificationSummary(post('older',60,5000));
   assert.ok(!older.notes.some(note=>note==='投稿時の位置情報と、指定された場所の整合性に注意が必要です。'));
-  assert.ok(older.notes.some(note=>note.includes('参考範囲内')));
+  assert.ok(older.notes.includes('時刻に問題なし'));
+  const unknown=verificationSummary({...p,metadata:{taken_at_local:'2026-12-01 15:36:07',taken_at_timezone:'unknown'}});
+  assert.ok(unknown.notes.includes('時刻は不明'));
+  for(const summary of [result,older,unknown])
+    assert.equal(summary.notes.filter(note=>['時刻に問題あり','時刻に問題なし','時刻は不明'].includes(note)).length,1);
 });
 test('古い写真の新規投稿を上位に戻さず、一覧・代表ピン・時系列・優先履歴の順序を統一する',()=>{
   const fresh={...post('fresh',5,10),created_at:new Date(now-60000).toISOString()};

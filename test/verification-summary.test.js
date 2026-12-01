@@ -44,11 +44,11 @@ test('EXIFの位置の乖離と未来の撮影日時を総評の警告にし、�
   assert.match(far.notes[0],/撮影場所.*1km以上/);
   const future=verificationSummary({metadata:{warnings:['撮影日時が投稿日時より未来です。EXIFのタイムゾーンは不明な場合があります。']}});
   assert.equal(future.tone,'attention');
-  assert.match(future.notes[0],/撮影日時.*後/);
+  assert.equal(future.notes[0],'時刻に問題あり');
   const both=verificationSummary({metadata:{warnings:['撮影日時が投稿日時より未来です。','写真の位置情報と投稿場所が1km以上離れています。']},
     ai:{status:'complete',result:'consistent'}});
   assert.equal(both.tone,'attention');
-  assert.equal(both.notes.filter(note=>/撮影場所|撮影日時/.test(note)).length,2);
+  assert.equal(both.notes.filter(note=>/撮影場所|時刻に問題あり/.test(note)).length,2);
   const software=verificationSummary({metadata:{warnings:['編集ソフトの情報があります。悪意ある改ざんを示すものではありません。']}});
   assert.equal(software.tone,'neutral');
   assert.equal(verificationSummary({metadata:{status:'確認できない'}}).tone,'neutral');
