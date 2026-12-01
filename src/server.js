@@ -116,7 +116,8 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
             if (taken && Date.parse(taken)>now) warnings.push('撮影日時が投稿日時より未来です。EXIFのタイムゾーンは不明な場合があります。');
             if (exif.Software) warnings.push('編集ソフトの情報があります。悪意ある改ざんを示すものではありません。');
             if (validPoint(exif) && distance(input,exif)>1000) warnings.push('写真の位置情報と投稿場所が1km以上離れています。');
-            metadata = { status:'確認済み', taken_at:taken, camera:[exif.Make,exif.Model].filter(Boolean).join(' '), software:String(exif.Software || '').slice(0,200), location:validPoint(exif)?'記録あり（正確な座標は非公開）':'確認できない', warnings };
+            // 警告の有無に応じて読み取り状態を示す文言を分ける
+            metadata = { status: warnings.length ? '読み取り済み（確認事項あり）' : '読み取り済み', taken_at:taken, camera:[exif.Make,exif.Model].filter(Boolean).join(' '), software:String(exif.Software || '').slice(0,200), location:validPoint(exif)?'記録あり（正確な座標は非公開）':'確認できない', warnings };
           }
         } catch { /* Metadata absence must not prevent posting. */ }
         const id = randomUUID(), token = randomBytes(32).toString('base64url');
