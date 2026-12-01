@@ -104,6 +104,22 @@ test('不正な座標・画像・GPSと異なるオリジンを拒否',async()=>
   for(const change of [{latitude:91},{description:''},{image:'data:image/svg+xml;base64,PHN2Zz4='},{samples:[{latitude:0,longitude:0,accuracy:-1,recorded_at:Date.now()}]}])assert.equal((await request('/api/posts','POST',{...input,...change})).status,400);
   const response=await fetch(base+'/api/posts',{method:'POST',headers:{'Content-Type':'application/json',Origin:'https://attacker.example'},body:JSON.stringify(input)});assert.equal(response.status,403);
 });
+test('端末時計がサーバーとずれていても投稿を受理し、基準時刻から離れた測位だけでは拒否しない',async()=>{
+  const input=await fixture();
+  const skewedNow=Date.now()-3_600_000;
+  const skewed=await request('/api/posts','POST',{...input,client_now:skewedNow,samples:[{latitude:35.68,longitude:139.76,accuracy:10,recorded_at:skewedNow}]});
+  assert.equal(skewed.status,201);
+  assert.equal(skewed.body.post.gps.status,'consistent');
+
+  // client_nowが無くサーバー時刻と大きく離れた測位でも投稿は保存しGPSのみ判定不可にする
+  const stale=await request('/api/posts','POST',{...input,samples:[{latitude:35.68,longitude:139.76,accuracy:10,recorded_at:skewedNow}]});
+  assert.equal(stale.status,201);
+  assert.equal(stale.body.post.gps.status,'unknown');
+
+  assert.equal((await request('/api/posts','POST',{...input,client_now:'invalid'})).status,400);
+  await request('/api/posts/'+skewed.body.post.id,'DELETE',null,skewed.body.management_token);
+  await request('/api/posts/'+stale.body.post.id,'DELETE',null,stale.body.management_token);
+});
 test('同一地点履歴とAI未設定状態を表示しDB再オープン後も保存される',async()=>{
   const a=(await request('/api/posts','POST',await fixture())).body.post;
   const b=(await request('/api/posts','POST',await fixture())).body.post;
