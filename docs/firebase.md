@@ -73,7 +73,7 @@ npx firebase-tools login
 ./scripts/deploy.sh
 ```
 
-`scripts/deploy.sh`は、確認後に`.env`の`OPENAI_API_KEY`と`GOOGLE_MAPS_API_KEY`（設定がある場合のみ）をSecret Managerへ登録し、`firebase deploy --only functions,hosting`を実行する。`.env`は読み取るだけで、`functions/`に置かないためデプロイされない（Functionsは自身のソース内の`.env`を環境変数として公開してしまうので、`functions/`を別ディレクトリにしている）。デプロイ前に`scripts/prepare-functions.js`が`src/`と`public/`を`functions/`へコピーする。コピーは生成物でGit管理しない。
+`scripts/deploy.sh`は、確認後に`.env`の`OPENAI_API_KEY`と`GOOGLE_MAPS_API_KEY`（設定がある場合のみ）をSecret Managerへ登録し、`firebase deploy --only functions,hosting`を実行する。有効なバージョンは数に応じて課金されるため、登録するのは未作成か最新の値と異なる場合だけで、値が同じなら新しいバージョンを作らない（GitHub Actionsも同じ）。値を変えた後の古いバージョンは自動では破棄しない。`.env`は読み取るだけで、`functions/`に置かないためデプロイされない（Functionsは自身のソース内の`.env`を環境変数として公開してしまうので、`functions/`を別ディレクトリにしている）。デプロイ前に`scripts/prepare-functions.js`が`src/`と`public/`を`functions/`へコピーする。コピーは生成物でGit管理しない。
 
 - 投稿APIは写真保存までを応答前に行う。AI比較はレスポンス後にCPUが絞られるため行わず、Firestoreの`posts/{id}`作成をきっかけに`analyzePost`が実行する。写真とストリートビュー画像はStorageから読み出す。
 - Secretの結び付けは`functions/deploy-secrets.json`（`deploy.sh`が作る。Git管理しない）に載った名前だけ行う。Firebase CLIは関数の解析プロセスに任意の環境変数を渡さないため、環境変数では指定できない。このファイルがないまま`firebase deploy`を実行すると、Secretなしで配備され、AIとストリートビューは「APIキー未設定」になる。
