@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import sharp from 'sharp';
 import {captureMetadata} from '../src/photo-metadata.js';
 import {assessPhotoLocation,comparePhotoFreshness,photoTime} from '../public/photo-evidence.js';
@@ -84,7 +86,7 @@ test('古い撮影日時を表示期限の起点とし、再アップロード�
   assert.equal(postLifecycle({...old,metadata:{}},now).status,'active');
 });
 test('実際のEXIF付き画像から投稿し、APIの評価・一覧・詳細履歴を撮影日時順にする',async()=>{
-  const dir=await mkdtemp('/private/tmp/disaster-photo-time-');
+  const dir=await mkdtemp(path.join(os.tmpdir(),'disaster-photo-time-'));
   const app=await createApp(dir,undefined,undefined,async()=>null,{deferAnalysis:true});
   await new Promise((resolve,reject)=>{app.server.once('error',reject);app.server.listen(0,'127.0.0.1',resolve);});
   const base='http://127.0.0.1:'+app.server.address().port;
