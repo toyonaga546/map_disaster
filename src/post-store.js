@@ -2,10 +2,16 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 
-function tallyVote(totals, previous, choice) {
+function tallyVote(totals, previous, choice, verified = false, previousVerified = false) {
   const next = { genuine: 0, false: 0, ...totals };
   if (previous) next[previous]--;
   next[choice]++;
+  if (verified || previousVerified || next.verified_genuine !== undefined) {
+    next.verified_genuine ??= 0;
+    next.verified_false ??= 0;
+    if (previousVerified) next['verified_' + previous]--;
+    if (verified) next['verified_' + choice]++;
+  }
   return next;
 }
 
@@ -17,6 +23,9 @@ export async function createSqliteStore(directory) {
   db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS posts (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, payload TEXT NOT NULL, gps_private TEXT NOT NULL, ai_consent INTEGER NOT NULL DEFAULT 0)');
   if (!db.prepare('PRAGMA table_info(posts)').all().some(c=>c.name==='ai_consent')) db.exec('ALTER TABLE posts ADD COLUMN ai_consent INTEGER NOT NULL DEFAULT 0');
   db.exec('PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS photo_votes (post_id TEXT NOT NULL, voter_hash TEXT NOT NULL, choice TEXT NOT NULL, PRIMARY KEY (post_id, voter_hash))');
+  if (!db.prepare('PRAGMA table_info(photo_votes)').all().some(column => column.name === 'location_verified')) {
+    db.exec('ALTER TABLE photo_votes ADD COLUMN location_verified INTEGER NOT NULL DEFAULT 0');
+  }
   function transaction(write) {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -45,14 +54,14 @@ export async function createSqliteStore(directory) {
         return post;
       });
     },
-    async vote(id, voterHash, choice) {
+    async vote(id, voterHash, choice, verified = false) {
       return transaction(() => {
         const row = db.prepare('SELECT payload FROM posts WHERE id=?').get(id);
         if (!row) return null;
         const post = JSON.parse(row.payload);
-        const previous = db.prepare('SELECT choice FROM photo_votes WHERE post_id=? AND voter_hash=?').get(id, voterHash);
-        post.photo_votes = tallyVote(post.photo_votes, previous?.choice, choice);
-        db.prepare('INSERT INTO photo_votes VALUES (?,?,?) ON CONFLICT(post_id,voter_hash) DO UPDATE SET choice=excluded.choice').run(id, voterHash, choice);
+        const previous = db.prepare('SELECT choice,location_verified FROM photo_votes WHERE post_id=? AND voter_hash=?').get(id, voterHash);
+        post.photo_votes = tallyVote(post.photo_votes, previous?.choice, choice, verified, !!previous?.location_verified);
+        db.prepare('INSERT INTO photo_votes (post_id,voter_hash,choice,location_verified) VALUES (?,?,?,?) ON CONFLICT(post_id,voter_hash) DO UPDATE SET choice=excluded.choice,location_verified=excluded.location_verified').run(id, voterHash, choice, verified ? 1 : 0);
         db.prepare('UPDATE posts SET payload=? WHERE id=?').run(JSON.stringify(post), id);
         return post.photo_votes;
       });
@@ -98,14 +107,17 @@ export function firestoreStore(db, close=async()=>{}) {
         return {...current,...fields};
       });
     },
-    async vote(id, voterHash, choice) {
+    async vote(id, voterHash, choice, verified = false) {
       return db.runTransaction(async transaction => {
         const postRef = posts.doc(id), privateRef = privatePosts.doc(id);
         const [post, privateData] = await Promise.all([transaction.get(postRef), transaction.get(privateRef)]);
         if (!post.exists || !privateData.exists) return null;
         const ballots = privateData.data().photo_ballots || {};
-        const photo_votes = tallyVote(post.data().photo_votes, ballots[voterHash], choice);
-        transaction.update(privateRef, { photo_ballots: { ...ballots, [voterHash]: choice } });
+        const previous = ballots[voterHash];
+        const previousChoice = typeof previous === 'string' ? previous : previous?.choice;
+        const photo_votes = tallyVote(post.data().photo_votes, previousChoice, choice, verified, previous?.location_verified === true);
+        const ballot = verified ? {choice,location_verified:true} : choice;
+        transaction.update(privateRef, { photo_ballots: { ...ballots, [voterHash]: ballot } });
         transaction.update(postRef, { photo_votes });
         return photo_votes;
       });
