@@ -332,3 +332,46 @@ test('GPS取得は30秒タイムアウトで継続し、一時エラーで取得
   assert.match(gpsState.textContent, /許可されていません/);
 });
 
+test('詳細画面の「地図でこの場所を見る」ボタンで詳細を閉じて投稿地点へ地図を移動する', async () => {
+  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('async function showDetail(id)');
+  const end = source.indexOf('//管理リンクと起動', start);
+  const post = {
+    id: 'one', image_url: '/images/one.jpg', created_at: '2026-12-01T00:00:00Z',
+    latitude: 35.6812, longitude: 139.7671, description: '現地報告',
+    gps: { label: 'GPS', reason: 'GPS理由' }, ai: { reason: '比較理由' },
+    metadata: { status: '確認できない', warnings: [] }
+  };
+  let moved = null;
+  const content = { innerHTML: '', onclick: null };
+  const dialog = {
+    open: false,
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+    addEventListener() {}
+  };
+  const context = {
+    activeDetail: null, activeDetailPost: null, mapMovedByUser: false,
+    $: id => id === 'detail-content' ? content : dialog,
+    api: async () => ({ post, history: [], priority: [] }),
+    stopVoteLocation: () => {}, date: s => s, escape: s => String(s ?? ''),
+    photoVoteSection: () => '', verificationSummaryHTML: () => '',
+    hazardDetails: () => '', provenanceHTML: () => '', synthidReviewHTML: () => '',
+    streetviewHTML: () => '', aiLabel: () => '',
+    map: { setView: (coords, zoom) => { moved = { coords, zoom }; } },
+    toast: message => assert.fail(message)
+  };
+  vm.createContext(context);
+  await vm.runInContext(source.slice(start, end) + 'showDetail("one");', context);
+  assert.match(content.innerHTML, /data-focus-map/);
+  assert.equal(dialog.open, true);
+
+  // ボタンを押したとき詳細を閉じて該当座標へ地図を移動する
+  content.onclick({ target: { closest: selector => selector === '[data-focus-map]' ? {} : null } });
+  assert.equal(dialog.open, false);
+  assert.equal(context.mapMovedByUser, true);
+  assert.equal(moved.coords[0], 35.6812);
+  assert.equal(moved.coords[1], 139.7671);
+  assert.equal(moved.zoom, 16);
+});
+
