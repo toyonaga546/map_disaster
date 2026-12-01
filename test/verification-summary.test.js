@@ -65,7 +65,7 @@ test('投稿詳細を画像・説明・投票・まとめの順に表示し、�
     api:async()=>({post,history:[],priority:[]}),date:s=>s,escape:s=>String(s??''),
     photoVoteSection:()=>'<section>投票欄</section>',
     verificationSummaryHTML:()=>'<section>確認結果まとめ</section>',
-    hazardDetails:()=>'',provenanceHTML:()=>'',synthidReviewHTML:()=>'',streetviewHTML:()=>'<section>比較写真</section>',
+    hazardDetails:()=>'',provenanceHTML:()=>'',synthidReviewHTML:()=>'',photoLocationHTML:()=>'',photoTimeLabel:()=>'',streetviewHTML:()=>'<section>比較写真</section>',
     aiLabel:()=>'',toast:message=>assert.fail(message)};
   vm.createContext(context);
   await vm.runInContext(source.slice(start,end)+'showDetail("one");',context);

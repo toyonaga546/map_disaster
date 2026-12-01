@@ -1,4 +1,5 @@
 import { postLifecycle } from './lifecycle.js';
+import { comparePhotoFreshness, photoTime } from './photo-evidence.js';
 
 export function distanceMeters(a, b) {
   const radians = value => value * Math.PI / 180;
@@ -12,9 +13,10 @@ export function distanceMeters(a, b) {
 // Keep each episode within 200 m of every member to avoid joining distant reports through a chain.
 export function groupIncidents(posts, now = Date.now()) {
   const groups = [];
-  for (const post of [...posts].sort((a,b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))) {
+  const observedAt = post => photoTime(post).taken_at || post.created_at;
+  for (const post of [...posts].sort((a,b) => observedAt(a).localeCompare(observedAt(b)) || a.id.localeCompare(b.id))) {
     const category = post.hazard?.status === 'complete' ? post.hazard.category : 'unknown';
-    const start = Date.parse(post.created_at);
+    const start = Date.parse(observedAt(post));
     const state = postLifecycle(post, now);
     const end = Date.parse(post.resolved_at || state.expires_at);
     let group = groups.find(item => category !== 'unknown' && category !== 'other' &&
@@ -34,26 +36,26 @@ export function groupIncidents(posts, now = Date.now()) {
 
 export function incidentTimeline(group) {
   return [...group.posts]
-    .sort((a,b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id))
+    .sort(comparePhotoFreshness)
     .map(post => ({post, time:post.created_at, label:'投稿', note:post.description, image:post.image_url}));
 }
 
-// 一覧表示や検索条件でグループを絞り込み、最新投稿の新しい順へ並べ替える
+// 一覧・地図とも、撮影日時が新しい代表投稿を基準に並べる。
 export function selectIncidentGroups(posts, { query = '', archive = false, now = Date.now() } = {}) {
   const normalized = query.trim().toLowerCase();
   return groupIncidents(posts, now)
     .filter(group => (group.active.length === 0) === archive &&
       (!normalized || group.posts.some(post => post.description.toLowerCase().includes(normalized))))
     .sort((a, b) => {
-      const latestA = a.posts[a.posts.length - 1];
-      const latestB = b.posts[b.posts.length - 1];
-      return latestB.created_at.localeCompare(latestA.created_at) || latestA.id.localeCompare(latestB.id);
+      const latestA = groupMapTarget(a, archive).representative;
+      const latestB = groupMapTarget(b, archive).representative;
+      return comparePhotoFreshness(latestA, latestB);
     });
 }
 
-// 地図描画で対象にする投稿一覧と代表投稿（最新の投稿）を返す
+// 地図と一覧で同じ代表投稿を使う。新規アップロードされた古い写真で置き換えない。
 export function groupMapTarget(group, archive = false) {
   const members = archive ? group.posts : group.active;
-  const representative = members[members.length - 1] || null;
+  const representative = [...members].sort(comparePhotoFreshness)[0] || null;
   return { members, representative };
 }
