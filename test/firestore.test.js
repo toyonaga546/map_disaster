@@ -102,3 +102,16 @@ test('Firestoreで同じ投票を変更しても票数は増えず、公開投�
   assert.equal(await store.vote('photo', 'voter1', 'false'), null);
   assert.equal(db.data.has('postPrivate/photo'), false);
 });
+
+test('過去の自己申告票から位置確認済み票へ切り替え、再投票も原子的に集計する', async () => {
+  const db=memoryFirestore(),store=firestoreStore(db);
+  await store.create({id:'located'},{token_hash:'private'});
+  await store.vote('located','voter','false');
+  assert.deepEqual(await store.vote('located','voter','genuine',true),
+    {genuine:1,false:0,verified_genuine:1,verified_false:0});
+  await Promise.all([store.vote('located','voter','false',true),store.vote('located','another','genuine',true)]);
+  assert.deepEqual((await store.get('located')).post.photo_votes,
+    {genuine:1,false:1,verified_genuine:1,verified_false:1});
+  assert.deepEqual(await store.vote('located','voter','false',true),
+    {genuine:1,false:1,verified_genuine:1,verified_false:1});
+});

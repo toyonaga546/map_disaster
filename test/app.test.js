@@ -186,24 +186,33 @@ test('被災状況は同意時のみ写真と説明文から推定し、編集�
   }
 });
 
-test('写真の真偽投票を集計し、同じブラウザの投票は上書きする', async () => {
+test('位置情報を確認した真偽投票を集計し、同じブラウザの投票は上書きする', async () => {
   const created = await request('/api/posts', 'POST', await fixture());
   assert.equal(created.status, 201);
   const { post, management_token } = created.body;
   const route = '/api/posts/' + post.id;
   const voter = 'a'.repeat(64), otherVoter = 'b'.repeat(64);
-  const vote = (key, choice) => request(route + '/vote', 'PUT', { voter: key, choice });
+  const vote = (key, choice) => request(route + '/vote', 'PUT', { voter: key, choice, samples:[0,4000,8000].map(offset=>({latitude:post.latitude,longitude:post.longitude,accuracy:10,recorded_at:Date.now()-8000+offset})) });
   try {
     assert.equal((await request(route)).body.post.photo_votes, undefined);
     assert.equal((await vote(voter, 'unknown')).status, 400);
+    assert.equal((await request(route+'/vote','PUT',{voter,choice:'genuine'})).status,403);
+    const makeSamples=(latitude=post.latitude)=>[0,4000,8000].map(offset=>({
+      latitude,longitude:post.longitude,accuracy:10,recorded_at:Date.now()-8000+offset
+    }));
+    const near=await request(route+'/vote-location','POST',{samples:makeSamples()});
+    assert.equal(near.body.status,'verified');
+    assert.equal((await request(route+'/vote-location','POST',{samples:makeSamples(post.latitude+0.003)})).body.status,'away');
+    assert.equal((await request(route+'/vote','PUT',{voter,choice:'genuine',samples:makeSamples(post.latitude+0.003)})).status,403);
     assert.equal((await vote('bad', 'false')).status, 400);
-    assert.deepEqual(await vote(voter, 'genuine'), { status: 200, body: { genuine: 1, false: 0 } });
-    assert.deepEqual((await vote(voter, 'genuine')).body, { genuine: 1, false: 0 });
+    assert.deepEqual(await vote(voter, 'genuine'), { status: 200, body: { genuine: 1, false: 0, verified_genuine:1, verified_false:0 } });
+    assert.deepEqual((await vote(voter, 'genuine')).body, { genuine: 1, false: 0, verified_genuine:1, verified_false:0 });
     await Promise.all([vote(voter, 'false'), vote(otherVoter, 'genuine')]);
     const detail = await request(route);
-    assert.deepEqual(detail.body.post.photo_votes, { genuine: 1, false: 1 });
+    assert.deepEqual(detail.body.post.photo_votes, { genuine: 1, false: 1, verified_genuine:1, verified_false:1 });
     assert.ok(!JSON.stringify(detail.body).includes(voter));
-    assert.deepEqual((await request('/api/posts')).body.find(p => p.id === post.id).photo_votes, { genuine: 1, false: 1 });
+    assert.ok(!JSON.stringify(detail.body).includes('recorded_at'));
+    assert.deepEqual((await request('/api/posts')).body.find(p => p.id === post.id).photo_votes, { genuine: 1, false: 1, verified_genuine:1, verified_false:1 });
   } finally {
     await request(route, 'DELETE', null, management_token);
   }

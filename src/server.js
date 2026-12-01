@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import exifr from 'exifr';
 import { inspectProvenance } from './provenance.js';
-import { distance, validPoint, gpsResult, priority } from './domain.js';
+import { distance, validPoint, gpsResult, priority, voterLocationResult } from './domain.js';
 import { analyzePost } from './analysis.js';
 import { assessHazard, unavailableHazard } from './hazard.js';
 import { fetchStreetView, streetviewVariants, HEADINGS } from './streetview.js';
@@ -164,6 +164,13 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         return json(res, 200, synthid_review);
       }
 
+      const locationMatch = url.pathname.match(/^\/api\/posts\/([a-f0-9-]{36})\/vote-location$/);
+      if (locationMatch && req.method === 'POST') {
+        const row = await store.get(locationMatch[1]);
+        if (!row) throw fail(404, '投稿が見つかりません。');
+        const input = await body(req);
+        return json(res, 200, voterLocationResult(row.post, input?.samples));
+      }
       const voteMatch = url.pathname.match(/^\/api\/posts\/([a-f0-9-]{36})\/vote$/);
       if (voteMatch && req.method === 'PUT') {
         const input = await body(req);
@@ -172,7 +179,11 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
           throw fail(400, '投票データが不正です。');
         }
         const id = voteMatch[1];
-        const totals = await store.vote(id, hash(id + ':' + input.voter).toString('hex'), input.choice);
+        const row = await store.get(id);
+        if (!row) throw fail(404, '投稿が見つかりません。');
+        const location = voterLocationResult(row.post, input.samples);
+        if (location.status !== 'verified') throw fail(403, location.reason);
+        const totals = await store.vote(id, hash(id + ':' + input.voter).toString('hex'), input.choice, true);
         if (!totals) throw fail(404, '投稿が見つかりません。');
         return json(res, 200, totals);
       }

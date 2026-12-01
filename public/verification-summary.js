@@ -22,9 +22,11 @@ export function verificationSummary(post) {
   const mixed = falseThreshold && genuine * 4 >= total;
   if (total) {
     const percent = (fake * 100 / total).toLocaleString('ja-JP', {maximumFractionDigits:2});
-    notes.push('現地を確認したと回答した人の' + percent + '％が「偽」と判断しています。（' + total + '票中' + fake + '票）');
+    notes.push('投票した人の' + percent + '％が「偽」と判断しています。（' + total + '票中' + fake + '票）');
+    const verified = (post.photo_votes?.verified_genuine || 0) + (post.photo_votes?.verified_false || 0);
+    notes.push('位置情報で現地付近を確認した票は' + verified + '票、以前の自己申告の票は' + (total-verified) + '票です。');
   } else {
-    notes.push('現地を確認した人の投票は、まだありません。');
+    notes.push('投票はまだありません。');
   }
 
   const locationMatch = comparison?.status === 'complete' && comparison.result === 'consistent';
