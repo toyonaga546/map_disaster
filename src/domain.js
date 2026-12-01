@@ -106,7 +106,7 @@ function weightedCenter(samples) {
 export function gpsResult(point, samples) {
   const list = Array.isArray(samples) ? samples : [];
   const usable = list.filter(s => validPoint(s) && Number.isFinite(s.accuracy) && s.accuracy >= 0 && s.accuracy <= MAX_ACCURACY_METERS);
-  if (!usable.length) return { status: 'unknown', label: '判定不可', reason: 'GPSを取得できないか、測位精度が不足しています。' };
+  if (!usable.length) return { status: 'unknown', label: '確認できず', reason: 'GPSを取得できないか、測位精度が不足しています。' };
 
   if (usable.length === 1) {
     const single = usable[0];
@@ -114,7 +114,7 @@ export function gpsResult(point, samples) {
     const ok = meters <= BASE_ALLOWANCE_METERS + single.accuracy;
     return {
       status: ok ? 'consistent' : 'attention',
-      label: ok ? '位置情報に大きな矛盾なし' : '位置情報に注意が必要',
+      label: ok ? '指定場所の近くから投稿されています' : '指定場所と投稿時の現在地が離れています（要確認）',
       distance: meters,
       accuracy: Math.round(single.accuracy),
       count: list.length,
@@ -162,7 +162,7 @@ export function gpsResult(point, samples) {
 
   return {
     status: ok ? 'consistent' : 'attention',
-    label: ok ? '位置情報に大きな矛盾なし' : '位置情報に注意が必要',
+    label: ok ? '指定場所の近くから投稿されています' : '指定場所と投稿時の現在地が離れています（要確認）',
     distance: displayDistance,
     accuracy: displayAccuracy,
     count: list.length,

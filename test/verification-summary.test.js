@@ -20,12 +20,13 @@ test('生成記録や不一致を場所の一致より優先し、複数の理�
 test('25％の境界、投票なし、未確認、処理中と失敗を区別する', () => {
   assert.equal(verificationSummary({photo_votes:{genuine:3,false:1}}).title,'現地での判断が分かれています');
   assert.equal(verificationSummary({photo_votes:{genuine:1,false:3}}).title,'現地での判断が分かれています');
-  assert.equal(verificationSummary({photo_votes:{genuine:0,false:1}}).title,'現地から「偽」との声があります');
+  assert.equal(verificationSummary({photo_votes:{genuine:0,false:1}}).title,'現地から「状況と異なる」との声があります');
   assert.equal(verificationSummary({photo_votes:{genuine:4,false:1}}).tone,'neutral');
-  assert.equal(verificationSummary({}).title,'まだ真偽を判断する情報が足りません');
+  assert.equal(verificationSummary({}).title,'判断材料がまだ十分ではありません');
   assert.equal(verificationSummary({ai:{status:'pending'}}).title,'画像と投稿場所を確認しています');
   assert.equal(verificationSummary({provenance:{status:'unavailable'}}).title,'一部の確認ができませんでした');
   assert.equal(verificationSummary({ai:{status:'complete',result:'consistent'}}).tone,'evidence');
+  assert.equal(verificationSummary({ai:{status:'complete',result:'consistent'}}).title,'周辺画像と場所が一致する手がかりがあります');
 });
 test('AI編集と手動申告を区別し、識別情報なしを実写と判定しない', () => {
   assert.match(verificationSummary({provenance:{status:'ai_edited'}}).notes[0],/加工/);

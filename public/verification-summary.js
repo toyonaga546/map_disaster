@@ -22,7 +22,7 @@ export function verificationSummary(post) {
   const mixed = falseThreshold && genuine * 4 >= total;
   if (total) {
     const percent = (fake * 100 / total).toLocaleString('ja-JP', {maximumFractionDigits:2});
-    notes.push('投票した人の' + percent + '％が「偽」と判断しています。（' + total + '票中' + fake + '票）');
+    notes.push('投票した人の' + percent + '％が「現地の状況と異なる」と判断しています。（' + total + '票中' + fake + '票）');
     const verified = (post.photo_votes?.verified_genuine || 0) + (post.photo_votes?.verified_false || 0);
     notes.push('位置情報で現地付近を確認した票は' + verified + '票、以前の自己申告の票は' + (total-verified) + '票です。');
   } else {
@@ -42,13 +42,13 @@ export function verificationSummary(post) {
     notes.push('投稿者による電子透かしの確認では、判断できなかったとの報告があります。');
   }
 
-  if (warnings.length) return {tone:'attention',title:'この画像は確認が必要です',notes:[...warnings,...notes]};
+  if (warnings.length) return {tone:'attention',title:'確認が必要な点が見つかりました',notes:[...warnings,...notes]};
   if (mixed) return {tone:'attention',title:'現地での判断が分かれています',notes};
-  if (falseThreshold) return {tone:'attention',title:'現地から「偽」との声があります',notes};
-  if (locationMatch) return {tone:'evidence',title:'場所が一致する手がかりがあります',notes};
+  if (falseThreshold) return {tone:'attention',title:'現地から「状況と異なる」との声があります',notes};
+  if (locationMatch) return {tone:'evidence',title:'周辺画像と場所が一致する手がかりがあります',notes};
   if (comparison?.status === 'pending') return {tone:'neutral',title:'画像と投稿場所を確認しています',notes};
   if (provenance === 'unavailable' || comparison?.status === 'unavailable') {
     return {tone:'neutral',title:'一部の確認ができませんでした',notes};
   }
-  return {tone:'neutral',title:'まだ真偽を判断する情報が足りません',notes};
+  return {tone:'neutral',title:'判断材料がまだ十分ではありません',notes};
 }
