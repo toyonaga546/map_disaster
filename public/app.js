@@ -64,6 +64,14 @@ function verificationSummaryHTML(post) {
 
 let voteLocation = null;
 
+function setVoteLocationState(job, status, message) {
+  job.status = status;
+  job.panel.querySelector('#vote-location-state').textContent = message;
+  job.panel.querySelectorAll('[data-photo-vote]').forEach(button => {
+    button.disabled = status !== 'verified' || job.submitting;
+  });
+}
+
 function stopVoteLocation() {
   if (!voteLocation) return;
   navigator.geolocation?.clearWatch(voteLocation.watch);
@@ -72,78 +80,92 @@ function stopVoteLocation() {
   voteLocation = null;
 }
 
+async function updateVoteLocation(job) {
+  const revision = ++job.revision;
+  setVoteLocationState(job, 'checking', '投稿地点との距離を確認しています。');
+  try {
+    const result = await api('/api/posts/' + job.id + '/vote-location', {
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({samples:job.samples})
+    });
+    if (voteLocation !== job || revision !== job.revision || !job.panel.isConnected) return;
+    const latest = job.samples.at(-1);
+    if (!latest || Date.now() - latest.recorded_at >= 30000) {
+      setVoteLocationState(job, 'unknown', '新しい位置情報を取得できていません。投票を停止しています。');
+      return;
+    }
+    setVoteLocationState(job, result.status, result.reason);
+  } catch (error) {
+    if (voteLocation === job && revision === job.revision) {
+      setVoteLocationState(job, 'unknown', error.message);
+    }
+  }
+}
+
 function startVoteLocation(panel, id) {
   stopVoteLocation();
-  const state = panel.querySelector('#vote-location-state');
-  const buttons = panel.querySelectorAll('[data-photo-vote]');
-  buttons.forEach(button => button.disabled = true);
+  const job = {id,panel,samples:[],status:'collecting',started:Date.now(),revision:0,ready:false,submitting:false};
+  setVoteLocationState(job, 'collecting', '現在地を確認中です（最大30秒）。');
   if (!navigator.geolocation) {
-    state.textContent = 'このブラウザでは位置情報を利用できません。';
+    setVoteLocationState(job, 'unknown', 'このブラウザでは位置情報を利用できません。');
     return;
   }
-  const job = {id,samples:[],status:'collecting',started:Date.now()};
   voteLocation = job;
-  state.textContent = '現在地を確認中です（最大30秒）。';
   job.watch = navigator.geolocation.watchPosition(position => {
-    if (voteLocation !== job || job.status !== 'collecting') return;
+    if (voteLocation !== job) return;
     const sample = {latitude:position.coords.latitude,longitude:position.coords.longitude,
       accuracy:position.coords.accuracy,recorded_at:position.timestamp};
-    if (sample.recorded_at < job.started - 1000) return;
-    if (!job.samples.some(item => item.recorded_at === sample.recorded_at)) job.samples.push(sample);
-    job.samples = job.samples.slice(-120);
-    state.textContent = '現在地を確認中 · ' + job.samples.length + '件 / 精度 約' +
-      Math.round(sample.accuracy) + 'm（最大30秒）';
+    const now = Date.now();
+    if (sample.recorded_at < job.started - 1000 || sample.recorded_at > now + 5000 ||
+        now - sample.recorded_at >= 30000 ||
+        (job.samples.length && sample.recorded_at <= job.samples.at(-1).recorded_at)) return;
+    job.samples.push(sample);
+    job.samples = job.samples.filter(item => now - item.recorded_at <= 30000).slice(-120);
+    clearTimeout(job.expiry);
+    job.expiry = setTimeout(() => {
+      if (voteLocation !== job) return;
+      job.revision++;
+      setVoteLocationState(job, 'unknown', '位置情報の更新が途切れました。投票を停止しています。');
+    }, Math.max(0,sample.recorded_at + 30000 - now));
+    if (job.ready) {
+      void updateVoteLocation(job);
+    } else {
+      setVoteLocationState(job, 'collecting', '現在地を確認中 · ' + job.samples.length +
+        '件 / 精度 約' + Math.round(sample.accuracy) + 'm（最大30秒）');
+    }
   }, error => {
     if (voteLocation !== job) return;
-    stopVoteLocation();
-    state.textContent = error.code === 1 ? '位置情報が許可されていません。許可して再確認してください。'
-      : '現在地を取得できませんでした。再確認してください。';
-  }, {enableHighAccuracy:true,maximumAge:0,timeout:30000});
-  job.timer = setTimeout(async () => {
-    navigator.geolocation.clearWatch(job.watch);
+    job.revision++;
+    setVoteLocationState(job, 'unknown', error.code === 1 ?
+      '位置情報が許可されていません。許可して再確認してください。' :
+      '現在地を取得できません。投票を停止しています。');
+    if (error.code === 1) stopVoteLocation();
+  }, {enableHighAccuracy:true,maximumAge:0,timeout:15000});
+  job.timer = setTimeout(() => {
     if (voteLocation !== job) return;
-    job.status = 'checking';
-    state.textContent = '投稿地点との距離を確認しています。';
-    try {
-      const result = await api('/api/posts/' + id + '/vote-location', {
-        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({samples:job.samples})
-      });
-      if (voteLocation !== job || !panel.isConnected) return;
-      job.status = result.status;
-      state.textContent = result.reason;
-      buttons.forEach(button => button.disabled = result.status !== 'verified');
-      if (result.status === 'verified') {
-        job.expiry = setTimeout(() => {
-          if (voteLocation !== job) return;
-          stopVoteLocation();
-          buttons.forEach(button => button.disabled = true);
-          state.textContent = '位置情報の有効期限が切れました。現在地を再確認してください。';
-        }, Math.max(0,job.started + 120000 - Date.now()));
-      }
-    } catch (error) {
-      if (voteLocation !== job) return;
-      job.status = 'unknown';
-      state.textContent = error.message;
-    }
+    job.ready = true;
+    void updateVoteLocation(job);
   },30000);
 }
+
 
 function photoVoteSection(post) {
   return '<section class="verification-block" id="photo-vote"><strong>現地の人の判断</strong>' +
     '<p id="photo-vote-summary" aria-live="polite">' + photoVoteSummary(post.photo_votes) + '</p>' +
-    '<p>位置情報で投稿地点の近くにいることを確認してから、投票できます。</p>' +
+    '<p>投稿地点から500m以内で、位置情報を確認できている間に投票できます。</p>' +
     '<button type="button" class="secondary" data-verify-vote-location>現在地を確認する</button><p id="vote-location-state" role="status">現在地は未確認です。</p>' +
     '<div class="field-row"><button type="button" class="secondary" data-photo-vote="genuine" disabled>真と判断</button>' +
     '<button type="button" class="secondary" data-photo-vote="false" disabled>偽と判断</button></div>' +
-    '<small>現在地を最大30秒取得します。位置情報そのものは保存・公開しません。今いる場所の確認であり、投稿時点の状況を見た証明ではありません。同じブラウザから投票し直すと前の票を置き換えます。</small></section>';
+    '<small>最初の確認は最大30秒です。この画面を閉じるまで位置情報を継続取得し、範囲外や更新停止時は投票を止めます。位置情報そのものは保存・公開しません。今いる場所の確認であり、投稿時点の状況を見た証明ではありません。同じブラウザから投票し直すと前の票を置き換えます。</small></section>';
 }
 
 async function submitPhotoVote(choice, panel, id) {
-  if (voteLocation?.id !== id || voteLocation.status !== 'verified' || Date.now() - voteLocation.started > 120000) {
+  const job = voteLocation;
+  if (job?.id !== id || job.status !== 'verified' || job.submitting || Date.now() - job.samples.at(-1).recorded_at >= 30000) {
     toast('現在地を確認してから投票してください。');
     return;
   }
   const buttons = panel.querySelectorAll('[data-photo-vote]');
+  job.submitting = true;
   buttons.forEach(button => button.disabled = true);
   try {
     const key = 'disaster-map-voter';
@@ -155,7 +177,7 @@ async function submitPhotoVote(choice, panel, id) {
     }
     const votes = await api('/api/posts/' + id + '/vote', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ voter, choice, samples:voteLocation.samples })
+      body: JSON.stringify({ voter, choice, samples:job.samples })
     });
     panel.querySelector('#photo-vote-summary').innerHTML = photoVoteSummary(votes);
     if (activeDetail === id && activeDetailPost) {
@@ -171,7 +193,8 @@ async function submitPhotoVote(choice, panel, id) {
   } catch (error) {
     toast(error.message || '投票を保存できませんでした。');
   } finally {
-    buttons.forEach(button => button.disabled = voteLocation?.status !== 'verified');
+    job.submitting = false;
+    buttons.forEach(button => button.disabled = voteLocation !== job || job.status !== 'verified' || Date.now() - job.samples.at(-1).recorded_at >= 30000);
   }
 }
 
