@@ -19,7 +19,13 @@ secrets=()
 for name in OPENAI_API_KEY GOOGLE_MAPS_API_KEY; do
   value="$(env_value "$name")"
   [ -n "$value" ] || { echo "$name は.envに未設定のため渡しません。"; continue; }
-  printf '%s' "$value" | npx --yes firebase-tools functions:secrets:set "$name" --data-file - --force --project "$PROJECT"
+  # 有効なバージョンは数に応じて課金されるため、最新の値と同じなら新しいバージョンを作らない。
+  # 取得に失敗した場合（未作成など）は一致しないので登録する。値は画面に出さない。
+  if current="$(npx --yes firebase-tools functions:secrets:access "$name" --project "$PROJECT")" && [ "$current" = "$value" ]; then
+    echo "$name は変更がないため登録しません。"
+  else
+    printf '%s' "$value" | npx --yes firebase-tools functions:secrets:set "$name" --data-file - --force --project "$PROJECT"
+  fi
   secrets+=("$name")
 done
 
