@@ -40,7 +40,7 @@ test('AI編集と手動申告を区別し、識別情報なしを実写と判定
 });
 test('EXIFの位置の乖離と未来の撮影日時を総評の警告にし、編集ソフトの情報だけでは警告しない', () => {
   const far=verificationSummary({metadata:{warnings:['写真の位置情報と投稿場所が1km以上離れています。']}});
-  assert.equal(far.title,'この画像は確認が必要です');
+  assert.equal(far.title,'確認が必要な点が見つかりました');
   assert.match(far.notes[0],/撮影場所.*1km以上/);
   const future=verificationSummary({metadata:{warnings:['撮影日時が投稿日時より未来です。EXIFのタイムゾーンは不明な場合があります。']}});
   assert.equal(future.tone,'attention');
