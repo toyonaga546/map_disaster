@@ -1,0 +1,52 @@
+export function verificationSummary(post) {
+  const notes = [];
+  const warnings = [];
+  const provenance = post.provenance?.status;
+  const gps = post.gps?.status;
+  const comparison = post.ai;
+  if (provenance === 'ai_generated') warnings.push('AIで作られた記録が見つかりました。');
+  if (provenance === 'ai_edited') warnings.push('AIによる加工や、AIで作った素材の使用記録が見つかりました。');
+  if (comparison?.status === 'complete' && comparison.result === 'inconsistent') {
+    warnings.push('写真の建物や道路が、投稿場所の周辺画像と一致しない可能性があります。');
+  }
+  if (gps === 'attention') warnings.push('投稿時の位置情報と、指定された場所の整合性に注意が必要です。');
+  if (provenance === 'invalid') warnings.push('画像に付いた記録と画像の整合性を確認できませんでした。');
+  if (post.synthid_review?.result === 'detected') {
+    warnings.push('投稿者は、公式ツールでAIの電子透かしを検出したと報告しています。');
+  }
+
+  const genuine = post.photo_votes?.genuine || 0;
+  const fake = post.photo_votes?.false || 0;
+  const total = genuine + fake;
+  const falseThreshold = total > 0 && fake * 4 >= total;
+  const mixed = falseThreshold && genuine * 4 >= total;
+  if (total) {
+    const percent = (fake * 100 / total).toLocaleString('ja-JP', {maximumFractionDigits:2});
+    notes.push('現地を確認したと回答した人の' + percent + '％が「偽」と判断しています。（' + total + '票中' + fake + '票）');
+  } else {
+    notes.push('現地を確認した人の投票は、まだありません。');
+  }
+
+  const locationMatch = comparison?.status === 'complete' && comparison.result === 'consistent';
+  if (locationMatch) notes.push('写真の建物や道路が、投稿場所の周辺画像と一致する可能性があります。');
+  if (gps === 'consistent') notes.push('投稿時の位置情報に、大きな矛盾は見つかりませんでした。');
+  if (['not_present','untrusted','unavailable'].includes(provenance) || !provenance) {
+    notes.push('AIで作られたかどうかは、画像の記録から確認できませんでした。');
+  }
+  if (post.synthid_review?.result === 'not_detected') {
+    notes.push('投稿者は、公式ツールで電子透かしが検出されなかったと報告しています。');
+  }
+  if (post.synthid_review?.result === 'inconclusive') {
+    notes.push('投稿者による電子透かしの確認では、判断できなかったとの報告があります。');
+  }
+
+  if (warnings.length) return {tone:'attention',title:'この画像は確認が必要です',notes:[...warnings,...notes]};
+  if (mixed) return {tone:'attention',title:'現地での判断が分かれています',notes};
+  if (falseThreshold) return {tone:'attention',title:'現地から「偽」との声があります',notes};
+  if (locationMatch) return {tone:'evidence',title:'場所が一致する手がかりがあります',notes};
+  if (comparison?.status === 'pending') return {tone:'neutral',title:'画像と投稿場所を確認しています',notes};
+  if (provenance === 'unavailable' || comparison?.status === 'unavailable') {
+    return {tone:'neutral',title:'一部の確認ができませんでした',notes};
+  }
+  return {tone:'neutral',title:'まだ真偽を判断する情報が足りません',notes};
+}

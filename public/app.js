@@ -1,4 +1,5 @@
 import { postLifecycle } from './lifecycle.js';
+import { verificationSummary } from './verification-summary.js';
 import { groupIncidents, incidentTimeline, distanceMeters } from './incidents.js';
 
 const $ = id => document.getElementById(id);
@@ -6,6 +7,7 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;'
 const date = value => new Date(value).toLocaleString('ja-JP',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
 let posts=[], composing=false, picking=false, watch=null, gpsTimer=null, samples=[], imageData=null, previewURL=null, pickingPin=null, currentPin=null, activeDetail=null;
 let manualPoint=false;
+let activeDetailPost=null;
 function toast(message) { $('toast').textContent=message; $('toast').hidden=false; clearTimeout(toast.timer); toast.timer=setTimeout(()=>$('toast').hidden=true,5500); }
 async function api(url, options={}) { const response=await fetch(url,options); const value=await response.json(); if(!response.ok) throw new Error(value.error || '通信に失敗しました。'); return value; }
 const map=L.map('map',{zoomControl:false}).setView([35.6812,139.7671],14);
@@ -50,8 +52,16 @@ function photoVoteSummary(votes = {}) {
     '票） · 偽 ' + percent(fake) + '（' + fake + '票）';
 }
 
+function verificationSummaryHTML(post) {
+  const result = verificationSummary(post);
+  return '<section class="verification-summary summary-' + result.tone + '" aria-label="確認結果のまとめ">' +
+    '<h2>' + result.title + '</h2><ul>' +
+    result.notes.map(note => '<li>' + escape(note) + '</li>').join('') +
+    '</ul></section>';
+}
+
 function photoVoteSection(post) {
-  return '<section class="verification-block" id="photo-vote"><strong>投稿写真の真偽投票</strong>' +
+  return '<section class="verification-block" id="photo-vote"><strong>現地の人の判断</strong>' +
     '<p id="photo-vote-summary" aria-live="polite">' + photoVoteSummary(post.photo_votes) + '</p>' +
     '<p>現地を確認した方は、写真が投稿時点の現地の状況を伝えているか投票できます。</p>' +
     '<label class="consent"><input type="checkbox" id="photo-vote-witness"><span>現地の状況を実際に確認しました</span></label>' +
@@ -80,6 +90,10 @@ async function submitPhotoVote(choice, panel, id) {
       body: JSON.stringify({ voter, choice })
     });
     panel.querySelector('#photo-vote-summary').innerHTML = photoVoteSummary(votes);
+    if (activeDetail === id && activeDetailPost) {
+      activeDetailPost.photo_votes = votes;
+      $('verification-summary').innerHTML = verificationSummaryHTML(activeDetailPost);
+    }
     const post = posts.find(post => post.id === id);
     if (post) {
       post.photo_votes = votes;
@@ -359,10 +373,10 @@ $('post-form').onsubmit=async event=>{
 //詳細画面
 async function showDetail(id){
   try{
-    const {post:p,history,priority}=await api(`/api/posts/${id}`);activeDetail=id;
+    const {post:p,history,priority}=await api(`/api/posts/${id}`);activeDetail=id;activeDetailPost=p;
     const preferred=history.filter(p=>priority.includes(p.id)), others=history.filter(p=>!priority.includes(p.id));
     const historyHTML=list=>list.map(h=>`<button class="history-item" data-history="${h.id}"><img src="${h.image_url}" alt="過去の投稿写真" loading="lazy"><span>${date(h.created_at)}${h.id===id?' · 表示中':''}<br>${escape(h.description.slice(0,65))}</span></button>`).join('');
-    $('detail-content').innerHTML=`<img class="detail-photo" src="${p.image_url}" alt="現地の投稿写真">${photoVoteSection(p)}<p class="detail-date">${date(p.created_at)} 投稿${p.updated_at?` / ${date(p.updated_at)} 編集`:''}<br>投稿地点 ${p.latitude.toFixed(5)}, ${p.longitude.toFixed(5)}</p><p class="detail-description">${escape(p.description)}</p>${hazardDetails(p)}${provenanceHTML(p)}${synthidReviewHTML(p)}<section class="verification-block"><strong>⌖ GPS · ${escape(p.gps.label)}</strong><p>${p.gps.distance!==undefined?`投稿地点との距離：約${p.gps.distance}m / 精度：約${p.gps.accuracy}m<br>`:''}${escape(p.gps.reason)}</p></section><section class="verification-block"><strong>◇ ${aiLabel(p)}</strong><p>${escape(p.ai.reason)}</p><small>AIは画像の整合性の参考情報です。投稿内容の真偽を保証しません。</small></section>${streetviewHTML(p)}<section class="verification-block"><strong>写真メタデータ · ${escape(p.metadata.status)}</strong><p>撮影日時：${p.metadata.taken_at?date(p.metadata.taken_at):'確認できない'}<br>カメラ：${escape(p.metadata.camera || '確認できない')}<br>編集ソフト：${escape(p.metadata.software || '確認できない')}<br>写真の位置情報：${escape(p.metadata.location || '確認できない')}</p>${p.metadata.warnings.map(w=>`<p>${escape(w)}</p>`).join('')}<small>メタデータがないことは、写真が未編集である証明にはなりません。公開画像からメタデータを除去しています。</small></section><a class="secondary" href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p.latitude},${p.longitude}" target="_blank" rel="noopener noreferrer">Googleで周辺のストリートビューを確認 ↗</a><p class="muted">外部サイトを開きます。撮影時期が現在と異なる場合や、画像が存在しない場合があります。</p><h2>同じ場所の投稿 <small>半径100m・${history.length}件</small></h2><p class="muted">最新3件と整合性の補助スコア上位3件を重複なく表示</p>${historyHTML(preferred)}${others.length?`<details><summary>その他の過去投稿 ${others.length}件</summary>${historyHTML(others)}</details>`:''}`;
+    $('detail-content').innerHTML=`<img class="detail-photo" src="${p.image_url}" alt="現地の投稿写真"><p class="detail-date">${date(p.created_at)} 投稿${p.updated_at?` / ${date(p.updated_at)} 編集`:''}<br>投稿地点 ${p.latitude.toFixed(5)}, ${p.longitude.toFixed(5)}</p><p class="detail-description">${escape(p.description)}</p>${photoVoteSection(p)}<div id="verification-summary" aria-live="polite">${verificationSummaryHTML(p)}</div><details class="verification-details"><summary>詳しい確認結果を見る</summary>${hazardDetails(p)}${provenanceHTML(p)}${synthidReviewHTML(p)}<section class="verification-block"><strong>⌖ GPS · ${escape(p.gps.label)}</strong><p>${p.gps.distance!==undefined?`投稿地点との距離：約${p.gps.distance}m / 精度：約${p.gps.accuracy}m<br>`:''}${escape(p.gps.reason)}</p></section><section class="verification-block"><strong>◇ ${aiLabel(p)}</strong><p>${escape(p.ai.reason)}</p><small>AIは画像の整合性の参考情報です。投稿内容の真偽を保証しません。</small></section>${streetviewHTML(p)}<section class="verification-block"><strong>写真メタデータ · ${escape(p.metadata.status)}</strong><p>撮影日時：${p.metadata.taken_at?date(p.metadata.taken_at):'確認できない'}<br>カメラ：${escape(p.metadata.camera || '確認できない')}<br>編集ソフト：${escape(p.metadata.software || '確認できない')}<br>写真の位置情報：${escape(p.metadata.location || '確認できない')}</p>${p.metadata.warnings.map(w=>`<p>${escape(w)}</p>`).join('')}<small>メタデータがないことは、写真が未編集である証明にはなりません。公開画像からメタデータを除去しています。</small></section><a class="secondary" href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p.latitude},${p.longitude}" target="_blank" rel="noopener noreferrer">Googleで周辺のストリートビューを確認 ↗</a><p class="muted">外部サイトを開きます。撮影時期が現在と異なる場合や、画像が存在しない場合があります。</p></details><h2>同じ場所の投稿 <small>半径100m・${history.length}件</small></h2><p class="muted">最新3件と整合性の補助スコア上位3件を重複なく表示</p>${historyHTML(preferred)}${others.length?`<details><summary>その他の過去投稿 ${others.length}件</summary>${historyHTML(others)}</details>`:''}`;
     if(!$('detail').open)$('detail').showModal();
   }catch(e){toast(e.message);}
 }
