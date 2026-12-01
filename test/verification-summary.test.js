@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
-import {verificationSummary} from '../public/verification-summary.js';
+import {verificationSummary, aiInvolvementSuspected} from '../public/verification-summary.js';
 
 test('生成記録や不一致を場所の一致より優先し、複数の理由を表示する', () => {
   const result=verificationSummary({
@@ -38,6 +38,21 @@ test('AI編集と手動申告を区別し、識別情報なしを実写と判定
     assert.ok(result.notes.some(note=>note.includes('確認できませんでした')));
   }
 });
+test('EXIFの位置の乖離と未来の撮影日時を総評の警告にし、編集ソフトの情報だけでは警告しない', () => {
+  const far=verificationSummary({metadata:{warnings:['写真の位置情報と投稿場所が1km以上離れています。']}});
+  assert.equal(far.title,'この画像は確認が必要です');
+  assert.match(far.notes[0],/撮影場所.*1km以上/);
+  const future=verificationSummary({metadata:{warnings:['撮影日時が投稿日時より未来です。EXIFのタイムゾーンは不明な場合があります。']}});
+  assert.equal(future.tone,'attention');
+  assert.match(future.notes[0],/撮影日時.*後/);
+  const both=verificationSummary({metadata:{warnings:['撮影日時が投稿日時より未来です。','写真の位置情報と投稿場所が1km以上離れています。']},
+    ai:{status:'complete',result:'consistent'}});
+  assert.equal(both.tone,'attention');
+  assert.equal(both.notes.filter(note=>/撮影場所|撮影日時/.test(note)).length,2);
+  const software=verificationSummary({metadata:{warnings:['編集ソフトの情報があります。悪意ある改ざんを示すものではありません。']}});
+  assert.equal(software.tone,'neutral');
+  assert.equal(verificationSummary({metadata:{status:'確認できない'}}).tone,'neutral');
+});
 test('投稿詳細を画像・説明・投票・まとめの順に表示し、比較情報を折りたたむ', async () => {
   const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
   const start=source.indexOf('async function showDetail(id)');
@@ -61,4 +76,34 @@ test('投稿詳細を画像・説明・投票・まとめの順に表示し、�
   assert.ok(html.indexOf('詳しい確認結果を見る')<html.indexOf('比較写真'));
   assert.match(html,/<details class="verification-details"><summary>/);
   assert.equal(dialog.open,true);
+});
+test('AI生成・AI編集の記録とSynthID検出の報告だけをAI関与の疑いとする', () => {
+  assert.equal(aiInvolvementSuspected({provenance:{status:'ai_generated'}}),true);
+  assert.equal(aiInvolvementSuspected({provenance:{status:'ai_edited'}}),true);
+  assert.equal(aiInvolvementSuspected({synthid_review:{result:'detected'}}),true);
+  for(const status of ['verified','not_present','untrusted','invalid','unavailable',undefined]) {
+    assert.equal(aiInvolvementSuspected({provenance:{status}}),false);
+  }
+  assert.equal(aiInvolvementSuspected({synthid_review:{result:'not_detected'}}),false);
+  assert.equal(aiInvolvementSuspected({synthid_review:{result:'inconclusive'}}),false);
+});
+test('AI関与が疑われる投稿は、AI推定の危険度にかかわらず判断困難として表示する', async () => {
+  const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
+  const start=source.indexOf('const hazardTypes');
+  const end=source.indexOf('function reachesVoteThreshold',start);
+  const context={aiInvolvementSuspected};
+  vm.createContext(context);
+  const hazardDisplay=vm.runInContext(source.slice(start,end)+';hazardDisplay',context);
+  const hazard={status:'complete',category:'flood',level:'high',reason:'浸水が見られる'};
+  const normal=hazardDisplay({hazard});
+  assert.equal(normal.level,'high');
+  assert.equal(normal.label,'浸水 · 危険度：高');
+  for(const post of [{provenance:{status:'ai_generated'}},{provenance:{status:'ai_edited'}},{synthid_review:{result:'detected'}}]) {
+    const result=hazardDisplay({...post,hazard});
+    assert.equal(result.level,'unknown');
+    assert.equal(result.symbol,'水');
+    assert.match(result.label,/浸水 · 判断困難（AI関与の疑い）/);
+    assert.match(result.reason,/AIによる生成・加工の疑い.*浸水が見られる/);
+  }
+  assert.equal(hazardDisplay({provenance:{status:'invalid'},hazard}).level,'high');
 });

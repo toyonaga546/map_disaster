@@ -1,5 +1,5 @@
 import { postLifecycle } from './lifecycle.js';
-import { verificationSummary } from './verification-summary.js';
+import { verificationSummary, aiInvolvementSuspected } from './verification-summary.js';
 import { groupIncidents, incidentTimeline, distanceMeters, selectIncidentGroups, groupMapTarget } from './incidents.js';
 
 const $ = id => document.getElementById(id);
@@ -27,6 +27,12 @@ function hazardDisplay(post) {
   const hazard = post.hazard;
   if (hazard?.status === 'complete') {
     const [symbol, type] = hazardTypes.get(hazard.category) || ['？', '種類不明'];
+    // AIによる生成・加工が疑われる写真は、AI推定の危険度を使わず「判断困難」に固定する
+    if (aiInvolvementSuspected(post)) {
+      return { symbol, level:'unknown', label: type + ' · ' + hazardLevels.get('unknown') + '（AI関与の疑い）',
+        reason: '写真にAIによる生成・加工の疑いがあるため、危険度は判断困難としています。' +
+          (hazard.reason ? '（参考：AIの推定理由「' + hazard.reason + '」）' : '') };
+    }
     const level = hazardLevels.has(hazard.level) ? hazard.level : 'unknown';
     return { symbol, level, label: type + ' · ' + hazardLevels.get(level), reason: hazard.reason };
   }
