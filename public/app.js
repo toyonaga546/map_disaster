@@ -306,6 +306,7 @@ $('feed').onclick = event => {
 };
 function setPoint(lat,lng){$('latitude').value=lat.toFixed(6);$('longitude').value=lng.toFixed(6);if(pickingPin)map.removeLayer(pickingPin);pickingPin=L.circleMarker([lat,lng],{radius:12,color:'#245748',weight:3,fillOpacity:.25}).addTo(map);}
 function stopGPS(){if(watch!==null)navigator.geolocation.clearWatch(watch);watch=null;clearTimeout(gpsTimer);}
+// 最大30秒間GPSを継続取得し、一時エラーや無移動タイムアウトで取得済みデータを失わないようにする
 function startGPS(){
   stopGPS(); samples=[];
   if(!navigator.geolocation){$('gps-state').textContent='このブラウザはGPSを利用できません。場所は手動で指定できます。';return;}
@@ -314,7 +315,15 @@ function startGPS(){
     samples.push({latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy,recorded_at:position.timestamp});samples=samples.slice(-120);
     if(samples.length===1&&!manualPoint){setPoint(position.coords.latitude,position.coords.longitude);map.setView([position.coords.latitude,position.coords.longitude],16);}
     $('gps-state').textContent=`取得中：${samples.length}件 / 測位精度 約${Math.round(position.coords.accuracy)}m`;
-  },error=>{stopGPS();$('gps-state').textContent=error.code===1?'位置情報は許可されていません。判定不可として投稿できます。':'位置情報を取得できません。場所は手動で指定できます。';},{enableHighAccuracy:true,maximumAge:0,timeout:10000});
+  },error=>{
+    if(error.code===1){
+      stopGPS();
+      $('gps-state').textContent='位置情報は許可されていません。判定不可として投稿できます。';
+      return;
+    }
+    // すでに測位済みの場合は取得中表示を維持し、30秒タイマーまで継続待機する
+    if(!samples.length)$('gps-state').textContent='位置情報を取得できません。場所は手動で指定できます。';
+  },{enableHighAccuracy:true,maximumAge:0,timeout:30000});
   gpsTimer=setTimeout(()=>{stopGPS();$('gps-state').textContent=samples.length?`取得完了：${samples.length}件（30秒）`:'取得できませんでした。場所は手動で指定できます。';},30000);
 }
 $('new-post').onclick=()=>{
