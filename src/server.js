@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import exifr from 'exifr';
 import { inspectProvenance } from './provenance.js';
+import { captureMetadata } from './photo-metadata.js';
+import { assessPhotoLocation, comparePhotoFreshness } from '../public/photo-evidence.js';
 import { distance, validPoint, gpsResult, priority, voterLocationResult } from './domain.js';
 import { analyzePost } from './analysis.js';
 import { assessHazard, unavailableHazard } from './hazard.js';
@@ -46,6 +48,7 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
     return ai;
   }
   const json = (res, status, value) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); };
+  const publicPost = post => ({...post,photo_location:assessPhotoLocation(post)});
   function queueHazard(post, loadPhoto) {
     if (post.hazard?.status !== 'pending') return Promise.resolve();
     return Promise.resolve().then(loadPhoto)
@@ -78,7 +81,7 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         if (req.headers.origin && req.headers.origin !== allowed) throw fail(403,'送信元が許可されていません。');
         if (!String(req.headers['content-type']).startsWith('application/json')) throw fail(415,'JSONを送信してください。');
       }
-      if (url.pathname === '/api/posts' && req.method === 'GET') return json(res,200,(await store.list()).sort((a,b)=>b.created_at.localeCompare(a.created_at)));
+      if (url.pathname === '/api/posts' && req.method === 'GET') return json(res,200,(await store.list()).sort(comparePhotoFreshness).map(publicPost));
       if (url.pathname === '/api/posts' && req.method === 'POST') {
         const input = await body(req);
         if (!validPoint(input) || typeof input.description !== 'string' || !input.description.trim() || input.description.length > 2000) throw fail(400,'場所と1〜2000文字の説明文が必要です。');
@@ -108,16 +111,17 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         const provenance = await inspectProvenance(raw, mimeType);
         let metadata = { status:'確認できない', warnings:[] };
         try {
-          const exif = await exifr.parse(raw, ['DateTimeOriginal','Make','Model','Software','latitude','longitude']);
+          const exif = await exifr.parse(raw, {pick:['DateTimeOriginal','OffsetTimeOriginal','Make','Model','Software','latitude','longitude'],reviveValues:false});
           if (exif) {
-            const taken = exif.DateTimeOriginal instanceof Date ? exif.DateTimeOriginal.toISOString() : null;
+            const capture = captureMetadata(exif);
+            const taken = capture.taken_at;
             const warnings = [];
             // 下の2つの文言は public/verification-summary.js が総評の判定に使うため、変更時は合わせて直す
             if (taken && Date.parse(taken)>now) warnings.push('撮影日時が投稿日時より未来です。EXIFのタイムゾーンは不明な場合があります。');
             if (exif.Software) warnings.push('編集ソフトの情報があります。悪意ある改ざんを示すものではありません。');
             if (validPoint(exif) && distance(input,exif)>1000) warnings.push('写真の位置情報と投稿場所が1km以上離れています。');
             // 警告の有無に応じて読み取り状態を示す文言を分ける
-            metadata = { status: warnings.length ? '読み取り済み（確認事項あり）' : '読み取り済み', taken_at:taken, camera:[exif.Make,exif.Model].filter(Boolean).join(' '), software:String(exif.Software || '').slice(0,200), location:validPoint(exif)?'記録あり（正確な座標は非公開）':'確認できない', warnings };
+            metadata = { status: warnings.length ? '読み取り済み（確認事項あり）' : '読み取り済み', ...capture, camera:[exif.Make,exif.Model].filter(Boolean).join(' '), software:String(exif.Software || '').slice(0,200), location:validPoint(exif)?'記録あり（正確な座標は非公開）':'確認できない', warnings };
           }
         } catch { /* Metadata absence must not prevent posting. */ }
         const id = randomUUID(), token = randomBytes(32).toString('base64url');
@@ -143,7 +147,7 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
           await Promise.all(streetviewVariants(streetview).map(v=>images.delete(id,v))).catch(()=>console.error('投稿失敗後のストリートビュー画像の削除に失敗しました。'));
           throw e;
         }
-        json(res,201,{ post, management_token:token });
+        json(res,201,{ post:publicPost(post), management_token:token });
         // Serverless hosts stop background work after the response, so a trigger calls runAnalysis (AI comparison and hazard) instead.
         if (!deferAnalysis) void runAnalysis(id).catch(()=>console.error('AI結果の保存に失敗しました。'));
         return;
@@ -200,8 +204,8 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         if (!row) throw fail(404,'投稿が見つかりません。');
         const post = row.post;
         if (req.method === 'GET') {
-          const history = (await store.list()).filter(p=>distance(post,p)<=100).sort((a,b)=>b.created_at.localeCompare(a.created_at));
-          return json(res,200,{ post, history, priority:priority(history).map(p=>p.id) });
+          const history = (await store.list()).filter(p=>distance(post,p)<=100).sort(comparePhotoFreshness);
+          return json(res,200,{ post:publicPost(post), history:history.map(publicPost), priority:priority(history).map(p=>p.id) });
         }
         if (!['PATCH','DELETE'].includes(req.method)) throw fail(405,'対応していない操作です。');
         const token = String(req.headers.authorization || '').replace(/^Bearer /,'');
@@ -224,7 +228,7 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         // Serverless hosts stop background work after the response, so wait for the result there.
         const hazardJob = queueHazard(updated, () => imageStoreFor(updated).read(updated.id));
         if (deferAnalysis) await hazardJob;
-        return json(res,200,updated);
+        return json(res,200,publicPost(updated));
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') throw fail(405,'対応していない操作です。');
       const image = url.pathname.match(/^\/images\/([a-f0-9-]{36})(?:\.(streetview(?:-(?:0|90|180|270))?))?\.jpg$/);
@@ -237,7 +241,7 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         catch(error){if(error.code==='ENOENT'||error.code===404)throw fail(404,'写真が見つかりません。');throw error;}
         res.writeHead(200,{'Content-Type':'image/jpeg'});res.end(req.method==='HEAD'?undefined:content);return;
       }
-      const staticFiles = { '/':'public/index.html', '/app.js':'public/app.js', '/lifecycle.js':'public/lifecycle.js', '/incidents.js':'public/incidents.js', '/verification-summary.js':'public/verification-summary.js', '/style.css':'public/style.css', '/vendor/leaflet.js':'node_modules/leaflet/dist/leaflet.js', '/vendor/leaflet.css':'node_modules/leaflet/dist/leaflet.css' };
+      const staticFiles = { '/':'public/index.html', '/app.js':'public/app.js', '/photo-evidence.js':'public/photo-evidence.js', '/lifecycle.js':'public/lifecycle.js', '/incidents.js':'public/incidents.js', '/verification-summary.js':'public/verification-summary.js', '/style.css':'public/style.css', '/vendor/leaflet.js':'node_modules/leaflet/dist/leaflet.js', '/vendor/leaflet.css':'node_modules/leaflet/dist/leaflet.css' };
       const file = staticFiles[url.pathname] ? path.join(root,staticFiles[url.pathname]) : null;
       if (!file) throw fail(404,'見つかりません。');
       const content = await readFile(file).catch(()=>{throw fail(404,'見つかりません。');});

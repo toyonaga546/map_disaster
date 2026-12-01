@@ -69,7 +69,9 @@ test('時系列GPSデータによる重み付き評価・スパイク除外・�
   assert.equal(gpsResult(point,movingArrival).status,'consistent');
 });
 test('最新3件と整合性上位3件を重複なく選ぶ',()=>{
-  const posts=Array.from({length:8},(_,i)=>({id:String(i),created_at:`2026-10-${String(20-i).padStart(2,'0')}`,gps:{status:i>4?'consistent':'unknown'},ai:{result:'unknown'}}));
+  const posts=Array.from({length:8},(_,i)=>({id:String(i),created_at:`2026-10-${String(20-i).padStart(2,'0')}T12:00:00Z`,
+    metadata:{taken_at:`2026-10-${String(20-i).padStart(2,'0')}T12:00:00Z`,taken_at_timezone:'offset'},
+    gps:{status:i>4?'consistent':'unknown',distance:10,accuracy:10},ai:{result:'unknown'}}));
   const result=priority(posts);
   assert.deepEqual(result.map(p=>p.id),['0','1','2','5','6','7']);
   assert.equal(new Set(priority(posts.slice(4)).map(p=>p.id)).size,4);
@@ -357,7 +359,7 @@ test('詳細画面の「地図でこの場所を見る」ボタンで詳細を�
     stopVoteLocation: () => {}, date: s => s, escape: s => String(s ?? ''),
     photoVoteSection: () => '', verificationSummaryHTML: () => '',
     hazardDetails: () => '', provenanceHTML: () => '', synthidReviewHTML: () => '',
-    streetviewHTML: () => '', aiLabel: () => '',
+    streetviewHTML: () => '', aiLabel: () => '', photoTimeLabel: () => '', photoLocationHTML: () => '',
     map: { setView: (coords, zoom) => { moved = { coords, zoom }; } },
     toast: message => assert.fail(message)
   };

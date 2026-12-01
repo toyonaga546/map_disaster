@@ -1,6 +1,7 @@
 import { postLifecycle } from './lifecycle.js';
 import { verificationSummary, aiInvolvementSuspected } from './verification-summary.js';
 import { groupIncidents, incidentTimeline, distanceMeters, selectIncidentGroups, groupMapTarget } from './incidents.js';
+import { assessPhotoLocation, photoTimeLabel } from './photo-evidence.js';
 
 const $ = id => document.getElementById(id);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -265,7 +266,13 @@ function hazardDetails(post) {
     '<br><small>投稿時点の情報です。避難などの判断には自治体の公式情報を確認してください。</small></section>';
 }
 // 投稿時の現在地と指定場所の一致状況を分かりやすいラベルに変換する
-function gpsLabel(p) {return p.gps.status==='consistent'?'投稿時の現在地（GPS）：指定場所と一致':p.gps.status==='attention'?'投稿時の現在地（GPS）：指定場所と離れています':'投稿時の現在地（GPS）：確認できず';}
+function photoLocationHTML(post) {
+  const result=assessPhotoLocation(post);
+  return '<section class="verification-block"><strong>⌖ GPS・撮影日時 · '+escape(result.label)+
+    '</strong><p>'+escape(photoTimeLabel(post))+'</p><p>'+escape(result.reason)+
+    '</p><small>撮影時刻から投稿時点までを比較します。閲覧者の現在地は使いません。日時不明・未来・時差未確認の場合は時間による緩和を行いません。古い写真は表示順位を下げ、撮影時刻を表示期限の起点にします。</small></section>';
+}
+function gpsLabel(p) {const result=assessPhotoLocation(p);return result.status==='consistent'?'位置・時刻：参考範囲内':result.status==='attention'?'位置・時刻：注意が必要':'位置・時刻：判定不可';}
 // 周辺画像との比較結果であることを明示したAI比較ラベルを返す
 function aiLabel(p) {return p.ai.status==='pending'?'周辺画像との場所比較（AI）：確認中':p.ai.status!=='complete'?'周辺画像との場所比較（AI）：確認できず':({consistent:'周辺画像との場所比較（AI）：一致の可能性が高い',inconsistent:'周辺画像との場所比較（AI）：不一致の可能性が高い',unknown:'周辺画像との場所比較（AI）：判断困難'}[p.ai.result]);}
 const DIRECTIONS={0:'北',90:'東',180:'南',270:'西'};
@@ -288,7 +295,7 @@ function showIncident(group) {
     ' · 現在表示中 ' + group.active.length + '件</p>' +
     '<p class="muted">点線は報告地点が集まる目安です。被害の境界や通行可能な範囲を示すものではありません。</p>' +
     '<ol class="incident-timeline">' + incidentTimeline(group).map(event =>
-      '<li><time>' + date(event.time) + '</time><h3>' + event.label + '</h3>' +
+      '<li><time>' + escape(photoTimeLabel(event.post)) + '</time><p class="muted">' + date(event.time) + ' 投稿</p><h3>' + event.label + '</h3>' +
       (event.image ? '<img src="' + escape(event.image) + '" alt="現地の報告写真" loading="lazy">' : '') +
       '<p>' + escape(event.note) + '</p><button class="secondary" data-timeline-post="' +
       event.post.id + '">投稿の詳細を開く</button></li>').join('') + '</ol>';
@@ -344,18 +351,18 @@ function renderIncidentAreas(visibleGroups, archive) {
   }
 }
 
-// 一覧と地図上のマーカーを新しい順かつ最新の代表投稿で再描画する
+// 一覧と地図は同じ撮影日時順・同じ代表投稿で再描画する。
 function renderFeed() {
   const query = $('search').value;
   const archive = $('post-view').value === 'archive';
   const visibleGroups = selectIncidentGroups(posts, { query, archive });
   $('count').textContent = visibleGroups.length;
   $('feed').innerHTML = visibleGroups.length ? visibleGroups.map(group => {
-    const latest = group.posts[group.posts.length - 1];
+    const latest = groupMapTarget(group, archive).representative;
     const label = hazardTypes.get(group.category)?.[1] || '種類不明';
     return '<button class="report-card" data-post="' + latest.id + '"><img src="' +
-      escape(latest.image_url) + '" alt="最新の投稿写真" loading="lazy"><time>' +
-      date(latest.created_at) + '</time><p>' + escape(latest.description.slice(0,85)) +
+      escape(latest.image_url) + '" alt="代表の投稿写真" loading="lazy"><time>' +
+      escape(photoTimeLabel(latest)) + '</time><small>' + date(latest.created_at) + ' 投稿</small><p>' + escape(latest.description.slice(0,85)) +
       '</p><div class="tags"><span class="tag">' + label + ' · 投稿' + group.posts.length +
       '件</span><span class="tag unknown">' + (archive ? '履歴' : '表示中') +
       '</span></div></button>';
@@ -483,8 +490,8 @@ async function showDetail(id){
   try{
     const {post:p,history,priority}=await api(`/api/posts/${id}`);activeDetail=id;activeDetailPost=p;
     const preferred=history.filter(p=>priority.includes(p.id)), others=history.filter(p=>!priority.includes(p.id));
-    const historyHTML=list=>list.map(h=>`<button class="history-item" data-history="${h.id}"><img src="${h.image_url}" alt="過去の投稿写真" loading="lazy"><span>${date(h.created_at)}${h.id===id?' · 表示中':''}<br>${escape(h.description.slice(0,65))}</span></button>`).join('');
-    $('detail-content').innerHTML=`<img class="detail-photo" src="${p.image_url}" alt="現地の投稿写真"><p class="detail-date">${date(p.created_at)} 投稿${p.updated_at?` / ${date(p.updated_at)} 編集`:''}<br>投稿地点 ${p.latitude.toFixed(5)}, ${p.longitude.toFixed(5)}</p><button type="button" class="secondary" data-focus-map>⌖ 地図でこの場所を見る</button><p class="detail-description">${escape(p.description)}</p>${photoVoteSection(p)}<div id="verification-summary" aria-live="polite">${verificationSummaryHTML(p)}</div><details class="verification-details"><summary>詳しい確認結果を見る</summary>${hazardDetails(p)}${provenanceHTML(p)}${synthidReviewHTML(p)}<section class="verification-block"><strong>⌖ GPS · ${escape(p.gps.label)}</strong><p>${p.gps.distance!==undefined?`投稿地点との距離：約${p.gps.distance}m / 精度：約${p.gps.accuracy}m<br>`:''}${escape(p.gps.reason)}</p></section><section class="verification-block"><strong>◇ ${aiLabel(p)}</strong><p>${escape(p.ai.reason)}</p><small>AIが周辺画像と場所の特徴を比べた参考情報です。投稿内容の真偽を保証しません。</small></section>${streetviewHTML(p)}<section class="verification-block"><strong>写真メタデータ · ${escape(p.metadata.status)}</strong><p>撮影日時：${p.metadata.taken_at?date(p.metadata.taken_at):'確認できない'}<br>カメラ：${escape(p.metadata.camera || '確認できない')}<br>編集ソフト：${escape(p.metadata.software || '確認できない')}<br>写真の位置情報：${escape(p.metadata.location || '確認できない')}</p>${p.metadata.warnings.map(w=>`<p>${escape(w)}</p>`).join('')}<small>メタデータがないことは、写真が未編集である証明にはなりません。公開画像からメタデータを除去しています。</small></section><a class="secondary" href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p.latitude},${p.longitude}" target="_blank" rel="noopener noreferrer">Googleで周辺のストリートビューを確認 ↗</a><p class="muted">外部サイトを開きます。撮影時期が現在と異なる場合や、画像が存在しない場合があります。</p></details><h2>同じ場所の投稿 <small>半径100m・${history.length}件</small></h2><p class="muted">最新の3件と、GPSや画像比較などの確認結果が揃っている上位3件を表示（重複除く）</p>${historyHTML(preferred)}${others.length?`<details><summary>その他の過去投稿 ${others.length}件</summary>${historyHTML(others)}</details>`:''}`;
+    const historyHTML=list=>list.map(h=>`<button class="history-item" data-history="${h.id}"><img src="${h.image_url}" alt="過去の投稿写真" loading="lazy"><span>${escape(photoTimeLabel(h))}<br>${date(h.created_at)} 投稿${h.id===id?' · 表示中':''}<br>${escape(h.description.slice(0,65))}</span></button>`).join('');
+    $('detail-content').innerHTML=`<img class="detail-photo" src="${p.image_url}" alt="現地の投稿写真"><p class="detail-date">${escape(photoTimeLabel(p))}<br>${date(p.created_at)} 投稿${p.updated_at?` / ${date(p.updated_at)} 編集`:''}<br>投稿地点 ${p.latitude.toFixed(5)}, ${p.longitude.toFixed(5)}</p><button type="button" class="secondary" data-focus-map>⌖ 地図でこの場所を見る</button><p class="detail-description">${escape(p.description)}</p>${photoVoteSection(p)}<div id="verification-summary" aria-live="polite">${verificationSummaryHTML(p)}</div><details class="verification-details"><summary>詳しい確認結果を見る</summary>${hazardDetails(p)}${provenanceHTML(p)}${synthidReviewHTML(p)}${photoLocationHTML(p)}<section class="verification-block"><strong>◇ ${aiLabel(p)}</strong><p>${escape(p.ai.reason)}</p><small>AIが周辺画像と場所の特徴を比べた参考情報です。投稿内容の真偽を保証しません。</small></section>${streetviewHTML(p)}<section class="verification-block"><strong>写真メタデータ · ${escape(p.metadata.status)}</strong><p>撮影日時：${escape(photoTimeLabel(p))}<br>カメラ：${escape(p.metadata.camera || '確認できない')}<br>編集ソフト：${escape(p.metadata.software || '確認できない')}<br>写真の位置情報：${escape(p.metadata.location || '確認できない')}</p>${p.metadata.warnings.map(w=>`<p>${escape(w)}</p>`).join('')}<small>メタデータがないことは、写真が未編集である証明にはなりません。公開画像からメタデータを除去しています。</small></section><a class="secondary" href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p.latitude},${p.longitude}" target="_blank" rel="noopener noreferrer">Googleで周辺のストリートビューを確認 ↗</a><p class="muted">外部サイトを開きます。撮影時期が現在と異なる場合や、画像が存在しない場合があります。</p></details><h2>同じ場所の投稿 <small>半径100m・${history.length}件</small></h2><p class="muted">撮影日時が新しい3件と、確認結果のある3件を撮影日時順に表示（重複除く）。日時不明・未来の写真は後方に表示</p>${historyHTML(preferred)}${others.length?`<details><summary>その他の過去投稿 ${others.length}件</summary>${historyHTML(others)}</details>`:''}`;
     if(!$('detail').open)$('detail').showModal();
   }catch(e){toast(e.message);}
 }

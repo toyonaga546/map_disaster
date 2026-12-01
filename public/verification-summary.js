@@ -1,3 +1,5 @@
+import { assessPhotoLocation, photoTimeLabel } from './photo-evidence.js';
+
 // AIによる生成・加工が疑われるか。C2PAのAI生成・AI編集の記録か、投稿者によるSynthID検出の報告で判定する。
 export function aiInvolvementSuspected(post) {
   const provenance = post?.provenance?.status;
@@ -9,7 +11,8 @@ export function verificationSummary(post) {
   const notes = [];
   const warnings = [];
   const provenance = post.provenance?.status;
-  const gps = post.gps?.status;
+  const location = assessPhotoLocation(post);
+  const gps = location.status === 'unknown' && post.gps?.status === 'attention' ? 'attention' : location.status;
   const comparison = post.ai;
   if (provenance === 'ai_generated') warnings.push('AIで作られた記録が見つかりました。');
   if (provenance === 'ai_edited') warnings.push('AIによる加工や、AIで作った素材の使用記録が見つかりました。');
@@ -22,7 +25,7 @@ export function verificationSummary(post) {
   if (exifWarnings.some(warning => warning.includes('写真の位置情報と投稿場所が1km以上離れています'))) {
     warnings.push('写真に記録された撮影場所が、投稿場所から1km以上離れています。');
   }
-  if (exifWarnings.some(warning => warning.includes('撮影日時が投稿日時より未来です'))) {
+  if (location.time_status === 'future' || exifWarnings.some(warning => warning.includes('撮影日時が投稿日時より未来です'))) {
     warnings.push('写真に記録された撮影日時が、投稿日時より後になっています。端末の時計やタイムゾーンのずれの可能性もあります。');
   }
   if (provenance === 'invalid') warnings.push('画像に付いた記録と画像の整合性を確認できませんでした。');
@@ -46,7 +49,11 @@ export function verificationSummary(post) {
 
   const locationMatch = comparison?.status === 'complete' && comparison.result === 'consistent';
   if (locationMatch) notes.push('写真の建物や道路が、投稿場所の周辺画像と一致する可能性があります。');
-  if (gps === 'consistent') notes.push('投稿時の位置情報に、大きな矛盾は見つかりませんでした。');
+  if (gps === 'consistent') notes.push('撮影日時と時速40kmの移動上限を考慮すると、投稿地点との距離は参考範囲内です。');
+  if (post.created_at) {
+    notes.push(photoTimeLabel(post));
+    notes.push((gps === 'unknown' ? '位置・時刻の評価は判定不可。' : '') + location.reason);
+  }
   if (['not_present','untrusted','unavailable'].includes(provenance) || !provenance) {
     notes.push('AIで作られたかどうかは、画像の記録から確認できませんでした。');
   }
