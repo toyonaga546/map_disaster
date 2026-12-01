@@ -228,8 +228,8 @@ test('位置情報を確認した真偽投票を集計し、同じブラウザ�
     }));
     const near=await request(route+'/vote-location','POST',{samples:makeSamples()});
     assert.equal(near.body.status,'verified');
-    assert.equal((await request(route+'/vote-location','POST',{samples:makeSamples(post.latitude+0.003)})).body.status,'away');
-    assert.equal((await request(route+'/vote','PUT',{voter,choice:'genuine',samples:makeSamples(post.latitude+0.003)})).status,403);
+    assert.equal((await request(route+'/vote-location','POST',{samples:makeSamples(post.latitude+0.006)})).body.status,'away');
+    assert.equal((await request(route+'/vote','PUT',{voter,choice:'genuine',samples:makeSamples(post.latitude+0.006)})).status,403);
     assert.equal((await vote('bad', 'false')).status, 400);
     assert.deepEqual(await vote(voter, 'genuine'), { status: 200, body: { genuine: 1, false: 0, verified_genuine:1, verified_false:0 } });
     assert.deepEqual((await vote(voter, 'genuine')).body, { genuine: 1, false: 0, verified_genuine:1, verified_false:0 });

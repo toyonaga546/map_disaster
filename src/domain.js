@@ -179,30 +179,34 @@ export function priority(posts) {
 export function voterLocationResult(point, samples, now = Date.now()) {
   const unknown = reason => ({status:'unknown',reason});
   if (!Array.isArray(samples) || samples.length < 3 || samples.length > 120) {
-    return unknown('位置情報が不足しています。もう一度現在地を確認してください。');
+    return unknown('位置情報が不足しています。現在地を確認しています。');
   }
   if (samples.some(sample => !validPoint(sample) || !Number.isFinite(sample.accuracy) ||
       sample.accuracy < 0 || !Number.isFinite(sample.recorded_at) ||
-      sample.recorded_at > now + 5000 || now - sample.recorded_at > 120000)) {
-    return unknown('位置情報が古いか、正しく取得できていません。再確認してください。');
+      sample.recorded_at > now + 5000 || now - sample.recorded_at > 60000)) {
+    return unknown('位置情報が古いか、正しく取得できていません。');
   }
   const sorted = [...samples].sort((a,b) => a.recorded_at-b.recorded_at);
+  if (now - sorted.at(-1).recorded_at >= 30000) return unknown('位置情報の更新が途切れています。');
   const span = sorted.at(-1).recorded_at-sorted[0].recorded_at;
   if (span < 5000 || span > 31000) return unknown('5〜30秒間の時系列データが必要です。');
-
   const latest = sorted.slice(-3);
+  if (new Set(latest.map(sample => sample.recorded_at)).size < 3) return unknown('複数時点の位置情報が必要です。');
   if (latest.some(sample => sample.accuracy > 50)) {
-    return unknown('測位精度が不足しています。空が開けた場所などで再確認してください。');
+    return unknown('測位精度が不足しています。投票を停止して再確認しています。');
   }
-  const meters = distance(point, latest.at(-1));
-  if (latest.every(sample => distance(point,sample) - sample.accuracy > 100)) {
-    return {status:'away',reason:'投稿地点から離れています。'};
+  const current = latest.at(-1);
+  const meters = distance(point, current);
+  if (meters - current.accuracy > 500) {
+    return {status:'away',reason:'投稿地点から500mの範囲外です。投票を停止しています。'};
   }
-  if (gpsResult(point, sorted).status !== 'consistent') {
-    return unknown('位置情報が安定していないか、投稿地点から離れています。');
-  }  if (!latest.every(sample => distance(point,sample) + sample.accuracy <= 100)) {
-    return unknown('測位の誤差を含めると、投稿地点から100m以内か確認できませんでした。');
+  const analysis = analyzeTimeSeries(sorted);
+  if (analysis.remainingJumps > 0 || analysis.spikeCount >= analysis.clean.length) {
+    return unknown('位置情報が安定していません。再確認しています。');
   }
-  return {status:'verified',reason:'位置情報で投稿地点の100m以内を確認しました。',
-    distance:Math.round(meters),accuracy:Math.round(latest.at(-1).accuracy)};
+  if (!latest.every(sample => distance(point,sample) + sample.accuracy <= 500)) {
+    return unknown('測位の誤差を含めると500m以内か確認できません。再確認しています。');
+  }
+  return {status:'verified',reason:'位置情報で投稿地点の500m以内を確認しています。',
+    distance:Math.round(meters),accuracy:Math.round(current.accuracy)};
 }
