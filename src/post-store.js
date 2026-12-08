@@ -79,6 +79,13 @@ export async function createSqliteStore(directory) {
         return post;
       });
     },
+    async regroup(ids, group, authorize) {
+      return transaction(()=>{
+        const rows=ids.map(id=>{const row=db.prepare('SELECT * FROM posts WHERE id=?').get(id);return row?{post:JSON.parse(row.payload),private:{token_hash:row.token_hash}}:null;});
+        authorize(rows);
+        for(const row of rows) db.prepare('UPDATE posts SET payload=? WHERE id=?').run(JSON.stringify({...row.post,incident_group:group}),row.post.id);
+      });
+    },
     async vote(id, voterHash, choice, verified = false, answeredAt = null) {
       return transaction(() => {
         const row = db.prepare('SELECT payload FROM posts WHERE id=?').get(id);
@@ -141,6 +148,16 @@ export function firestoreStore(db, close=async()=>{}) {
         if (!matches(current)) return null;
         transaction.update(ref,fields);
         return {...current,...fields};
+      });
+    },
+    async regroup(ids, group, authorize) {
+      return db.runTransaction(async transaction=>{
+        const rows=await Promise.all(ids.map(async id=>{
+          const [post,secret]=await Promise.all([transaction.get(posts.doc(id)),transaction.get(privatePosts.doc(id))]);
+          return post.exists && secret.exists?{post:post.data(),private:secret.data()}:null;
+        }));
+        authorize(rows);
+        for(const row of rows) transaction.update(posts.doc(row.post.id),{incident_group:group});
       });
     },
     async vote(id, voterHash, choice, verified = false, answeredAt = null) {

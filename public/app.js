@@ -1,4 +1,4 @@
-import { postLifecycle } from './lifecycle.js';
+import { postLifecycle, lifecycleLabel } from './lifecycle.js';
 import { recentVotes, MIN_RECENT_VOTES, hasSituationDisagreement } from './vote-policy.js';
 import { verificationSummary, aiInvolvementSuspected } from './verification-summary.js';
 import { groupIncidents, incidentTimeline, distanceMeters, selectIncidentGroups, groupMapTarget } from './incidents.js';
@@ -97,7 +97,7 @@ function verificationSummaryHTML(post) {
   const result = verificationSummary(post);
   return '<section class="verification-summary summary-' + result.tone + '" aria-label="確認結果のまとめ">' +
     '<h2>' + result.title + '</h2><ul>' +
-    result.notes.map(note => '<li>' + escape(note) + '</li>').join('') +
+    result.findings.map(item => '<li><span class="source-badge source-' + item.source + '">' + ({system:'システムの確認',author:'投稿者の報告',community:'現地からの回答'}[item.source]) + '</span> ' + escape(item.text) + '</li>').join('') +
     '</ul></section>';
 }
 
@@ -383,15 +383,17 @@ function showIncident(group) {
     date(postLifecycle(latest).confirmed_at) +
     ' · 現在表示中 ' + group.active.length + '件</p>' +
     '<p class="muted">点線は報告地点が集まる目安です。被害の境界や通行可能な範囲を示すものではありません。</p>' +
-    '<ol class="incident-timeline">' + incidentTimeline(group).map(event =>
+    '<button class="secondary" data-group-feedback="' + group.posts[0].id + '">まとまりが違うと報告する</button><p class="muted">' + (group.manual?'管理リンクによる手動調整あり':'距離・種類・時期に基づく自動のまとまり') + '</p><ol class="incident-timeline">' + incidentTimeline(group).map(event =>
       '<li><time>' + escape(photoTimeLabel(event.post)) + '</time><p class="muted">' + date(event.time) + ' 投稿</p><h3>' + event.label + '</h3>' +
       (event.image ? '<img src="' + escape(event.image) + '" alt="現地の報告写真" loading="lazy">' : '') +
-      '<p>' + escape(event.note) + '</p><button class="secondary" data-timeline-post="' +
+      '<p>' + escape(event.note) + '</p><p class="muted">' + escape(lifecycleLabel(event.post)) + '</p><button class="secondary" data-timeline-post="' +
       event.post.id + '">投稿の詳細を開く</button></li>').join('') + '</ol>';
   if (!$('incident').open) $('incident').showModal();
 }
 
 $('incident-content').onclick = event => {
+  const feedback=event.target.closest('[data-group-feedback]');
+  if(feedback){void sendGroupFeedback(feedback.dataset.groupFeedback);return;}
   const button = event.target.closest('[data-timeline-post]');
   if (!button) return;
   $('incident').close();
@@ -432,7 +434,7 @@ function renderIncidentAreas(visibleGroups, archive) {
     const radius = Math.max(...members.map(post => distanceMeters(center, post))) + 30;
     const type = hazardTypes.get(group.category)?.[1] || '種類不明';
     const latest = members.reduce((a,b) => postLifecycle(a).confirmed_at > postLifecycle(b).confirmed_at ? a : b);
-    const label = (archive ? '履歴 · ' : '') + type + ' · ' + members.length + '件 · 最終確認 ' + date(postLifecycle(latest).confirmed_at);
+    const label = (archive ? '履歴 · ' : '') + type + 'の報告が集まる範囲 · ' + members.length + '件 · 最新の投稿 ' + date(members.reduce((a,b)=>a.created_at>b.created_at?a:b).created_at) + ' · 点線は投稿地点から作った目安です';
     const area = L.circle([center.latitude,center.longitude], {
       radius, color:'#476b80', weight:2, dashArray:'6 5', fillOpacity:0.1
     });
@@ -453,7 +455,7 @@ function renderFeed() {
       escape(latest.image_url) + '" alt="代表の投稿写真" loading="lazy"><time>' +
       escape(photoTimeLabel(latest)) + '</time><small>' + date(latest.created_at) + ' 投稿</small><p>' + escape(latest.description.slice(0,85)) +
       '</p><div class="tags"><span class="tag">' + label + ' · 投稿' + group.posts.length +
-      '件</span><span class="tag unknown">' + (archive ? '履歴' : '表示中') +
+      '件</span><span class="tag unknown">' + (group.active.length?'期限内の報告':group.posts.some(post=>postLifecycle(post).status==='expired')?'期限切れ・現在の状況は未確認':'解消の確認報告あり') +
       '</span></div></button>';
   }).join('') : '<div class="empty"><h3>該当する投稿がありません</h3></div>';
   markers.clearLayers();
@@ -476,7 +478,7 @@ function renderFeed() {
     const point = [members.reduce((sum,post) => sum + post.latitude,0) / members.length,
       members.reduce((sum,post) => sum + post.longitude,0) / members.length];
     const marker = L.marker(point, { icon, title: markerLabel });
-    if (group.posts.length > 1) {
+    if (group.posts.length > 1 || group.resolution_reports?.length) {
       const latest = members.reduce((a,b) => postLifecycle(a).confirmed_at > postLifecycle(b).confirmed_at ? a : b);
       const summary = markerLabel + ' · ' + members.length + '件 · 最終確認 ' + date(postLifecycle(latest).confirmed_at);
       bindIncidentInfo(marker, summary, group).addTo(markers);
@@ -495,7 +497,7 @@ $('feed').onclick = event => {
   const card = event.target.closest('[data-post]');
   if (!card) return;
   const group = groupIncidents(posts).find(group => group.posts.some(post => post.id === card.dataset.post));
-  if (group?.posts.length > 1) showIncident(group);
+  if (group && (group.posts.length > 1 || group.resolution_reports?.length)) showIncident(group);
   else void showDetail(card.dataset.post);
 };
 function setPoint(lat,lng){$('latitude').value=lat.toFixed(6);$('longitude').value=lng.toFixed(6);if(pickingPin)map.removeLayer(pickingPin);pickingPin=L.circleMarker([lat,lng],{radius:12,color:'#245748',weight:3,fillOpacity:.25}).addTo(map);}
@@ -541,7 +543,7 @@ function startGPS(){
   gpsTimer=setTimeout(()=>{gpsTimer=null;if(!samples.length)$('gps-state').textContent='取得できませんでした。待機を続けますが場所は手動で指定できます。';},GPS_WINDOW_MS);
 }
 $('new-post').onclick=()=>{
-  composing=true;manualPoint=false;imageData=null;$('post-form').reset();$('preview').hidden=true;
+  composing=true;manualPoint=false;imageData=null;$('post-form').reset();fillRelatedPosts();$('preview').hidden=true;
   if(previewURL)URL.revokeObjectURL(previewURL);
   $('detail').close();const center=map.getCenter();setPoint(center.lat,center.lng);$('compose').showModal();startGPS();
 };
@@ -586,7 +588,7 @@ $('post-form').onsubmit=async event=>{
     // サーバーとの時計差で弾かれないよう送信時の端末時刻も併せて送る
     const clientNow=Date.now();
     const freshSamples=samples.filter(s=>Math.abs(clientNow-s.recorded_at)<=120000);
-    const result=await api('/api/posts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({description:$('description').value,latitude:Number($('latitude').value),longitude:Number($('longitude').value),samples:freshSamples,client_now:clientNow,image:imageData,ai_consent:true,hazard_consent:true})});
+    const result=await api('/api/posts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({description:$('description').value,latitude:Number($('latitude').value),longitude:Number($('longitude').value),samples:freshSamples,client_now:clientNow,image:imageData,ai_consent:true,hazard_consent:true,report_kind:$('report-kind').value,related_post_id:$('related-post').value})});
     const link=`${location.origin}/#manage=${result.post.id}.${result.management_token}`;
     $('compose').close();posts.unshift(result.post);renderFeed();await showDetail(result.post.id);
     if(!$('detail').open){$('detail-content').textContent='投稿は保存されました。詳細は後ほど開き直してください。';$('detail').show();}
@@ -601,7 +603,7 @@ async function showDetail(id){
     const {post:p,history,priority}=await api(`/api/posts/${id}`);activeDetail=id;activeDetailPost=p;
     const preferred=history.filter(p=>priority.includes(p.id)), others=history.filter(p=>!priority.includes(p.id));
     const historyHTML=list=>list.map(h=>`<button class="history-item" data-history="${h.id}"><img src="${h.image_url}" alt="過去の投稿写真" loading="lazy"><span>${escape(photoTimeLabel(h))}<br>${date(h.created_at)} 投稿${h.id===id?' · 表示中':''}<br>${escape(h.description.slice(0,65))}</span></button>`).join('');
-    $('detail-content').innerHTML=`<img class="detail-photo" src="${p.image_url}" alt="現地の投稿写真"><p class="detail-date">${escape(photoTimeLabel(p))}<br>${date(p.created_at)} 投稿${p.updated_at?` / ${date(p.updated_at)} 編集`:''}<br>投稿地点 ${p.latitude.toFixed(5)}, ${p.longitude.toFixed(5)}</p><button type="button" class="secondary" data-focus-map>⌖ 地図でこの場所を見る</button><p class="detail-description">${escape(p.description)}</p>${photoVoteSection(p)}<div id="verification-summary" aria-live="polite">${verificationSummaryHTML(p)}</div><details class="verification-details"><summary>詳しい確認結果を見る</summary>${hazardDetails(p)}${provenanceHTML(p)}${synthidReviewHTML(p)}${photoLocationHTML(p)}<section class="verification-block"><strong>◇ ${aiLabel(p)}</strong><p>${escape(p.ai.reason)}</p><small>AIが周辺画像と場所の特徴を比べた参考情報です。投稿内容の真偽を保証しません。</small></section>${streetviewHTML(p)}<section class="verification-block"><strong>写真メタデータ · ${escape(p.metadata.status)}</strong><p>撮影日時：${escape(photoTimeLabel(p))}<br>カメラ：${escape(p.metadata.camera || '確認できない')}<br>編集ソフト：${escape(p.metadata.software || '確認できない')}<br>写真の位置情報：${escape(p.metadata.location || '確認できない')}</p>${p.metadata.warnings.map(w=>`<p>${escape(w)}</p>`).join('')}<small>メタデータがないことは、写真が未編集である証明にはなりません。公開画像からメタデータを除去しています。</small></section><a class="secondary" href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p.latitude},${p.longitude}" target="_blank" rel="noopener noreferrer">Googleで周辺のストリートビューを確認 ↗</a><p class="muted">外部サイトを開きます。撮影時期が現在と異なる場合や、画像が存在しない場合があります。</p></details><h2>同じ場所の投稿 <small>半径100m・${history.length}件</small></h2><p class="muted">撮影日時が新しい3件と、確認結果のある3件を撮影日時順に表示（重複除く）。日時不明・未来の写真は後方に表示</p>${historyHTML(preferred)}${others.length?`<details><summary>その他の過去投稿 ${others.length}件</summary>${historyHTML(others)}</details>`:''}`;
+    $('detail-content').innerHTML=`<img class="detail-photo" src="${p.image_url}" alt="現地の投稿写真"><p class="detail-date">${escape(photoTimeLabel(p))}<br>${date(p.created_at)} 投稿${p.updated_at?` / ${date(p.updated_at)} 編集`:''}<br>投稿地点 ${p.latitude.toFixed(5)}, ${p.longitude.toFixed(5)}</p><button type="button" class="secondary" data-focus-map>⌖ 地図でこの場所を見る</button><p class="detail-description">${escape(p.description)}</p>${lifecycleHTML(p)}<button class="quiet" data-group-feedback="${p.id}">まとまりが違うと報告する</button>${p.report_kind==='resolution'?'':photoVoteSection(p)}<div id="verification-summary" aria-live="polite">${verificationSummaryHTML(p)}</div><details class="verification-details"><summary>詳しい確認結果を見る</summary>${hazardDetails(p)}${provenanceHTML(p)}${synthidReviewHTML(p)}${photoLocationHTML(p)}<section class="verification-block"><strong>◇ ${aiLabel(p)}</strong><p>${escape(p.ai.reason)}</p><small>AIが周辺画像と場所の特徴を比べた参考情報です。投稿内容の真偽を保証しません。</small></section>${streetviewHTML(p)}<section class="verification-block"><strong>写真メタデータ · ${escape(p.metadata.status)}</strong><p>撮影日時：${escape(photoTimeLabel(p))}<br>カメラ：${escape(p.metadata.camera || '確認できない')}<br>編集ソフト：${escape(p.metadata.software || '確認できない')}<br>写真の位置情報：${escape(p.metadata.location || '確認できない')}</p>${p.metadata.warnings.map(w=>`<p>${escape(w)}</p>`).join('')}<small>メタデータがないことは、写真が未編集である証明にはなりません。公開画像からメタデータを除去しています。</small></section><a class="secondary" href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p.latitude},${p.longitude}" target="_blank" rel="noopener noreferrer">Googleで周辺のストリートビューを確認 ↗</a><p class="muted">外部サイトを開きます。撮影時期が現在と異なる場合や、画像が存在しない場合があります。</p></details><h2>同じ場所の投稿 <small>半径100m・${history.length}件</small></h2><p class="muted">撮影日時が新しい3件と、確認結果のある3件を撮影日時順に表示（重複除く）。日時不明・未来の写真は後方に表示</p>${historyHTML(preferred)}${others.length?`<details><summary>その他の過去投稿 ${others.length}件</summary>${historyHTML(others)}</details>`:''}`;
     if(!$('detail').open)$('detail').show();
     $('detail').scrollTop=0;
     if(!wasOpen||changed)panToPost(p);
@@ -638,6 +640,8 @@ function setFeedCollapsed(collapsed,save=true){
 try{if(localStorage.getItem(FEED_KEY)==='1')setFeedCollapsed(true,false);}catch{/* 保存できない環境では展開したまま */}
 $('toggle-feed').onclick=()=>setFeedCollapsed(!document.querySelector('main').classList.contains('feed-collapsed'));
 $('detail-content').onclick = event => {
+  const feedback=event.target.closest('[data-group-feedback]');
+  if(feedback){void sendGroupFeedback(feedback.dataset.groupFeedback);return;}
   const focusMap = event.target.closest('[data-focus-map]');
   if (focusMap && activeDetailPost) {
     mapMovedByUser = true;
@@ -664,7 +668,7 @@ async function management(){
   const match=location.hash.match(/^#manage=([a-f0-9-]{36})\.([A-Za-z0-9_-]{43})$/);
   if(!match)return;
   manager={id:match[1],token:match[2]};
-  try{const {post}=await api(`/api/posts/${manager.id}`);$('edit-description').value=post.description;fillSynthidReview(post);if($('detail').open)$('detail').close();if(!$('manage').open)$('manage').showModal();}catch(e){toast(e.message);}
+  try{const {post}=await api(`/api/posts/${manager.id}`);$('edit-description').value=post.description;fillSynthidReview(post);await fillContextManagement(post);if($('detail').open)$('detail').close();if(!$('manage').open)$('manage').showModal();}catch(e){toast(e.message);}
 }
 $('manage-form').onsubmit=async e=>{e.preventDefault();try{await api(`/api/posts/${manager.id}`,{method:'PATCH',headers:{'Content-Type':'application/json',Authorization:`Bearer ${manager.token}`},body:JSON.stringify({description:$('edit-description').value})});toast('変更を保存しました。');$('manage').close();await refresh();}catch(e){toast(e.message);}};
 $('delete-post').onclick=async()=>{if(!confirm('この投稿と写真を削除しますか？'))return;try{await api(`/api/posts/${manager.id}`,{method:'DELETE',headers:{'Content-Type':'application/json',Authorization:`Bearer ${manager.token}`}});$('manage').close();history.replaceState(null,'','/');await refresh();toast('投稿を削除しました。');}catch(e){toast(e.message);}};
@@ -672,5 +676,45 @@ window.addEventListener('hashchange',management);
 window.addEventListener('pagehide',stopGPS);
 window.addEventListener('pagehide',stopVoteLocation);
 showCurrentLocation(true);
+
+function lifecycleHTML(post) {
+ const state=postLifecycle(post);
+ return '<section class="verification-block lifecycle-'+state.status+'"><strong>'+escape(lifecycleLabel(post))+'</strong><p>'+
+ (post.resolved_at?'確認を記録した日時 '+date(post.resolved_at):post.report_kind==='resolution'?'元の投稿の管理者による確認前も、参考報告として時系列に残ります。':'表示期限 '+(state.expires_at?date(state.expires_at):'不明')+'。期限切れは復旧を意味しません。')+'</p>'+
+ (post.resolution_post_id?'<button class="secondary" data-evidence-post="'+post.resolution_post_id+'">解消の根拠写真を見る</button>':'')+
+ (post.related_post_id?'<button class="secondary" data-evidence-post="'+post.related_post_id+'">元の災害投稿を見る</button>':'')+'</section>';
+}
+$('detail-content').addEventListener('click',event=>{const button=event.target.closest('[data-evidence-post]');if(button)void showDetail(button.dataset.evidencePost);});
+function fillRelatedPosts(){
+ $('related-post').innerHTML=posts.filter(post=>post.report_kind!=='resolution').map(post=>'<option value="'+post.id+'">'+escape(date(post.created_at)+' '+post.description.slice(0,60))+'</option>').join('');
+ $('related-post-field').hidden=$('report-kind').value!=='resolution';
+}
+$('report-kind').onchange=fillRelatedPosts;
+async function sendGroupFeedback(id){
+ const note=prompt('どの投稿のまとまりが違うか、修正希望を入力してください（500文字以内）。');
+ if(!note?.trim())return;
+ try{await api('/api/posts/'+id+'/group-feedback',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({note})});toast('修正希望を管理画面に記録しました。');}catch(error){toast(error.message);}
+}
+async function fillContextManagement(post){
+ const ordinary=posts.filter(item=>item.report_kind!=='resolution');
+ $('group-posts').innerHTML=ordinary.map(item=>'<label class="consent"><input type="checkbox" name="group-post" value="'+item.id+'" '+(item.id===post.id?'checked':'')+'>'+escape(date(item.created_at)+' '+item.description.slice(0,80))+'</label>').join('');
+ $('group-links').value='';
+ const context=await api('/api/posts/'+post.id+'/context',{headers:{Authorization:'Bearer '+manager.token}});
+ $('group-feedback').innerHTML=context.feedback.length?context.feedback.map(item=>'<p>'+date(item.at)+' '+escape(item.note)+'</p>').join(''):'<p class="muted">修正希望はありません。</p>';
+ $('resolution-candidates').innerHTML=posts.filter(item=>item.report_kind==='resolution'&&item.related_post_id===post.id).map(item=>'<article><img class="preview" src="'+item.image_url+'" alt="解消報告の写真"><p>'+date(item.created_at)+' '+escape(item.description)+'</p><button class="secondary" data-confirm-resolution="'+item.id+'">この写真の解消報告を確認して記録</button></article>').join('')||'<p class="muted">関連する解消報告はありません。</p>';
+}
+$('group-form').onsubmit=async event=>{
+ event.preventDefault();
+ const ids=[...document.querySelectorAll('[name="group-post"]:checked')].map(input=>input.value);
+ const tokens={[manager.id]:manager.token};
+ for(const line of $('group-links').value.split(/\r?\n/)){if(!line.trim())continue;const match=line.trim().match(/#manage=([a-f0-9-]{36})\.([A-Za-z0-9_-]{43})$/);if(!match){toast('管理リンクの形式を確認してください。');return;}tokens[match[1]]=match[2];}
+ try{await api('/api/incident-groups',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids,tokens,action:$('group-action').value})});await refresh();toast('まとまりを保存しました。');}catch(error){toast(error.message);}
+};
+$('resolution-candidates').onclick=async event=>{
+ const button=event.target.closest('[data-confirm-resolution]');if(!button)return;
+ button.disabled=true;
+ try{await api('/api/posts/'+manager.id+'/resolution',{method:'PUT',headers:{'Content-Type':'application/json',Authorization:'Bearer '+manager.token},body:JSON.stringify({resolution_id:button.dataset.confirmResolution})});await refresh();toast('解消の確認報告を記録しました。');}catch(error){toast(error.message);}finally{button.disabled=false;}
+};
+
 await refresh().catch(e=>toast(e.message));await management();
 setInterval(async()=>{if(!document.hidden&&!composing){try{await refresh();}catch{/* Keep the last successful list during transient failures. */}}},15000);

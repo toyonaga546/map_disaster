@@ -389,7 +389,7 @@ test('詳細パネルを開くと投稿地点へ地図が移動し、「地図�
     $: id => id === 'detail-content' ? content : dialog,
     api: async () => ({ post, history: [], priority: [] }),
     stopVoteLocation: () => {}, date: s => s, escape: s => String(s ?? ''),
-    photoVoteSection: () => '', verificationSummaryHTML: () => '',
+    lifecycleHTML: () => '', photoVoteSection: () => '', verificationSummaryHTML: () => '',
     hazardDetails: () => '', provenanceHTML: () => '', synthidReviewHTML: () => '',
     streetviewHTML: () => '', aiLabel: () => '', photoTimeLabel: () => '', photoLocationHTML: () => '',
     map: { setView: (coords, zoom) => { moved = { coords, zoom }; } },

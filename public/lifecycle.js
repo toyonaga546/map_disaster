@@ -6,7 +6,12 @@ export function postLifecycle(post, now = Date.now()) {
   const confirmedAt = post.last_confirmed_at || (time.status === 'known' ? time.taken_at : post.created_at);
   const duration = hours[post.hazard?.category] || 24;
   const expiresAt = Date.parse(confirmedAt) + duration * 3600000;
-  const status = post.resolved_at ? 'resolved' : now >= expiresAt || !Number.isFinite(expiresAt) ? 'expired' : 'active';
+  const status = post.resolved_at || post.report_kind === 'resolution' ? 'resolved' : now >= expiresAt || !Number.isFinite(expiresAt) ? 'expired' : 'active';
   return { status, expires_at:Number.isFinite(expiresAt) ? new Date(expiresAt).toISOString() : null,
     confirmed_at:confirmedAt, hours:duration };
+}
+
+export function lifecycleLabel(post,now=Date.now()) {
+ if(post.report_kind==='resolution') return '解消の確認報告（投稿者の報告）';
+ return {active:'期限内の報告',expired:'期限切れ・現在の状況は未確認',resolved:'解消の確認報告あり'}[postLifecycle(post,now).status];
 }
