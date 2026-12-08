@@ -50,15 +50,15 @@ function photoVoteSummary(votes = {}) {
   const genuine = votes.genuine || 0;
   const fake = votes.false || 0;
   const total = genuine + fake;
-  if (!total) return '投票はまだありません。';
-  const percent = count => (100 * count / total).toLocaleString('ja-JP', { maximumFractionDigits: 2 }) + '％';
-  const labels = [];
-  if (reachesVoteThreshold(genuine, total)) labels.push('<strong>現地確認者の25％以上が「現地の状況と合う」と回答</strong>');
-  if (reachesVoteThreshold(fake, total)) labels.push('<strong>現地確認者の25％以上が「現地の状況と異なる」と回答</strong>');
-  return (labels.length === 2 ? '<strong>現地での判断が分かれています</strong><br>' : '') + labels.join('<br>') + '<br>状況と合う ' + percent(genuine) + '（' + genuine +
-    '票） · 異なる ' + percent(fake) + '（' + fake + '票）' +
-    '<br><small>位置情報で現地付近を確認した票 ' + ((votes.verified_genuine || 0) + (votes.verified_false || 0)) +
-    '票 / 以前の自己申告の票 ' + (total - (votes.verified_genuine || 0) - (votes.verified_false || 0)) + '票</small>';
+  if (!total) return '<p class="vote-empty">投票はまだありません。最初の現地情報を共有できます。</p>';
+  const percent = count => (100 * count / total).toLocaleString('ja-JP', {maximumFractionDigits:1});
+  const verified = (votes.verified_genuine || 0) + (votes.verified_false || 0);
+  return '<div class="vote-results"><div><span>現地の状況と合う</span><strong>' +
+    percent(genuine) + '<small>％</small></strong><span>' + genuine + '票</span></div>' +
+    '<div><span>現地の状況と異なる</span><strong>' + percent(fake) +
+    '<small>％</small></strong><span>' + fake + '票</span></div></div>' +
+    '<p class="vote-total">合計 ' + total + '票 · 位置確認済み ' + verified + '票' +
+    (total > verified ? ' · 以前の自己申告 ' + (total-verified) + '票' : '') + '</p>';
 }
 
 function verificationSummaryHTML(post) {
@@ -74,20 +74,27 @@ let voteLocation = null;
 function cancelPendingVote(job, message) {
   if (!job.pendingChoice) return;
   job.pendingChoice = null;
+  job.panel.querySelectorAll('[data-photo-vote]').forEach(button => button.ariaPressed = 'false');
   job.panel.querySelector('#vote-pending-state').textContent = message;
 }
 
 async function submitPhotoVote(choice, panel, id) {
-  if (voteLocation?.id !== id) startVoteLocation(panel, id);
+  if (voteLocation?.id !== id || ['away','unknown'].includes(voteLocation.status) ||
+      (voteLocation.status === 'verified' && Date.now() - voteLocation.samples.at(-1).recorded_at >= 30000)) {
+    startVoteLocation(panel, id);
+  }
   const job = voteLocation;
   if (!job || job.id !== id || job.submitting) return;
   if (['away','unknown'].includes(job.status)) {
-    toast('現在地を再確認してから投票してください。');
+    toast('位置情報を確認できません。位置情報の許可を確認して再度投票してください。');
     return;
   }
   job.pendingChoice = choice;
+  panel.querySelectorAll('[data-photo-vote]').forEach(button => {
+    button.ariaPressed = String(button.dataset.photoVote === choice);
+  });
   panel.querySelector('#vote-pending-state').textContent =
-    (choice === 'genuine' ? '「真」' : '「偽」') + 'の投票を仮受付しました。位置確認後に確定します。';
+    (choice === 'genuine' ? '「現地の状況と合う」' : '「現地の状況と異なる」') + 'の投票を仮受付しました。位置確認後に確定します。';
   if (job.status === 'verified') await commitPhotoVote(choice, panel, id);
 }
 
@@ -95,8 +102,9 @@ function setVoteLocationState(job, status, message) {
   job.status = status;
   if (['away','unknown'].includes(status)) cancelPendingVote(job, '位置を確認できないため、仮受付を取り消しました。');
   job.panel.querySelector('#vote-location-state').textContent = message;
+  job.panel.querySelector('#vote-location-state').className = 'vote-location-' + status;
   job.panel.querySelectorAll('[data-photo-vote]').forEach(button => {
-    button.disabled = ['away','unknown'].includes(status) || job.submitting;
+    button.disabled = job.submitting;
   });
 }
 
@@ -188,17 +196,17 @@ function startVoteLocation(panel, id) {
 
 
 function photoVoteSection(post) {
-  return '<section class="verification-block" id="photo-vote"><strong>現地の人の判断</strong>' +
-    '<p id="photo-vote-summary" aria-live="polite">' + photoVoteSummary(post.photo_votes) + '</p>' +
-    '<p>先に投票を選べます。位置情報で投稿地点から500m以内と確認できたら確定します。</p>' +
-    '<button type="button" class="secondary" data-verify-vote-location>現在地を確認する</button>' +
-    '<p id="vote-location-state" role="status">現在地は未確認です。</p>' +
-    '<div class="field-row">' +
-    '<button type="button" class="secondary" data-photo-vote="genuine">現地の状況と合う</button>' +
-    '<button type="button" class="secondary" data-photo-vote="false">現地の状況と異なる</button>' +
-    '</div>' +
-    '<p id="vote-pending-state" role="status">投票を選ぶと、現在地の確認も開始します。</p>' +
-    '<small>確認中の票は仮受付です。位置を確認できない場合や、確定前にこの画面を閉じた場合は取り消されます。最初の確認は最大30秒です。この画面を閉じるまで位置情報を継続取得し、範囲外や更新停止時は投票を止めます。位置情報そのものは保存・公開しません。今いる場所の確認であり、投稿時点の状況を見た証明ではありません。同じブラウザから投票し直すと前の票を置き換えます。</small></section>';
+  return '<section id="photo-vote" class="vote-panel" aria-labelledby="vote-heading">' +
+    '<h2 id="vote-heading">現地の人の判断</h2>' +
+    '<div id="photo-vote-summary" aria-live="polite">' + photoVoteSummary(post.photo_votes) + '</div>' +
+    '<p class="vote-question">写真は、現地の状況と合っていますか？</p>' +
+    '<p class="vote-hint">選ぶと位置確認が始まります。500m以内と確認できたら投票を確定します。</p>' +
+    '<div class="vote-actions"><button type="button" class="vote-choice vote-agree" data-photo-vote="genuine" aria-pressed="false">現地の状況と合う</button>' +
+    '<button type="button" class="vote-choice vote-disagree" data-photo-vote="false" aria-pressed="false">現地の状況と異なる</button></div>' +
+    '<div class="vote-feedback"><p id="vote-pending-state" role="status">どちらかを選んで投票できます。</p>' +
+    '<p id="vote-location-state" role="status">位置確認は投票を選ぶと開始します。</p></div>' +
+    '<details class="vote-guidance"><summary>位置確認と投票について</summary><p>確認中の票は仮受付です。位置を確認できない場合や、確定前にこの画面を閉じた場合は取り消されます。もう一度投票を選ぶと再確認できます。</p>' +
+    '<p>最初の確認は最大30秒です。この画面を閉じるまで位置情報を継続取得し、範囲外や更新停止時は確定を止めます。位置情報そのものは保存・公開しません。今いる場所の確認であり、投稿時点の状況を見た証明ではありません。同じブラウザからの再投票は前の票を置き換えます。</p></details></section>';
 }
 
 async function commitPhotoVote(choice, panel, id) {
@@ -241,7 +249,7 @@ async function commitPhotoVote(choice, panel, id) {
     toast(error.message || '投票を保存できませんでした。');
   } finally {
     job.submitting = false;
-    buttons.forEach(button => button.disabled = voteLocation !== job || ['away','unknown'].includes(job.status));
+    buttons.forEach(button => button.disabled = voteLocation !== job);
   }
 }
 
@@ -570,14 +578,8 @@ $('detail').addEventListener('close', stopVoteLocation);
 $('detail-content').onclick = event => {
   const focusMap = event.target.closest('[data-focus-map]');
   if (focusMap && activeDetailPost) {
-    // 詳細パネルは開いたまま、投稿地点へ地図を移動してズームする
     mapMovedByUser = true;
     panToPost(activeDetailPost);
-    return;
-  }
-  const verify = event.target.closest('[data-verify-vote-location]');
-  if (verify) {
-    startVoteLocation(verify.closest('#photo-vote'), activeDetail);
     return;
   }
   const vote = event.target.closest('[data-photo-vote]');
