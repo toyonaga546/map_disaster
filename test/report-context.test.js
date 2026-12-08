@@ -1,0 +1,62 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {randomUUID,createHash} from 'node:crypto';
+import sharp from 'sharp';
+import {createApp} from '../src/server.js';
+import {groupIncidents} from '../public/incidents.js';
+import {postLifecycle,lifecycleLabel} from '../public/lifecycle.js';
+
+test('まとまり修正と解消報告のAPIは管理権限・参照先を検証し、期限切れを復旧扱いにしない',async()=>{
+ const directory=await mkdtemp(path.join(os.tmpdir(),'report-context-'));
+ const app=await createApp(directory,undefined,undefined,async()=>null,{deferAnalysis:true});
+ await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));
+ const base='http://127.0.0.1:'+app.server.address().port;
+ const now=Date.now(),a=randomUUID(),b=randomUUID(),far=randomUUID(),token='owner-token';
+ const digest=createHash('sha256').update(token).digest('hex');
+ const make=id=>({id,latitude:35,longitude:139,description:'浸水',created_at:new Date(now).toISOString(),hazard:{status:'complete',category:'flood'},ai:{status:'unavailable'},metadata:{warnings:[]}});
+ const call=async(url,method,data,auth)=>fetch(base+url,{method,headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer '+auth}:{})},...(data?{body:JSON.stringify(data)}:{})});
+ try{
+  for(const id of [a,b,far])await app.store.create({...make(id),longitude:id===far?140:139},{token_hash:digest,gps_samples:[],ai_consent:false});
+  let response=await call('/api/incident-groups','PUT',{ids:[a,b],action:'merge',tokens:{[a]:token}});
+  assert.equal(response.status,403);
+  assert.equal((await app.store.get(a)).post.incident_group,undefined);
+  response=await call('/api/incident-groups','PUT',{ids:[a,b],action:'merge',tokens:{[a]:token,[b]:token}});
+  assert.equal(response.status,200);
+  assert.equal((await app.store.get(a)).post.incident_group,(await app.store.get(b)).post.incident_group);
+  assert.equal((await call('/api/incident-groups','PUT',{ids:[a],action:'split',tokens:{[a]:token}})).status,200);
+  assert.notEqual((await app.store.get(a)).post.incident_group,(await app.store.get(b)).post.incident_group);
+  assert.equal((await call('/api/incident-groups','PUT',{ids:[a],action:'reset',tokens:{[a]:token}})).status,200);
+  assert.equal((await app.store.get(a)).post.incident_group,null);
+  assert.equal((await call('/api/posts/'+a+'/group-feedback','POST',{note:'別の火災です'})).status,200);
+  const publicPost=(await (await fetch(base+'/api/posts/'+a)).json()).post;
+  assert.equal(publicPost.group_feedback,undefined);
+  assert.equal((await fetch(base+'/api/posts/'+a+'/context')).status,403);
+  const context=await (await call('/api/posts/'+a+'/context','GET',null,token)).json();
+  assert.equal(context.feedback[0].note,'別の火災です');
+  const image=await sharp({create:{width:10,height:10,channels:3,background:'#234432'}}).jpeg().toBuffer();
+  const input={latitude:35,longitude:139,description:'水が引いたことを写真で報告',samples:[],image:'data:image/jpeg;base64,'+image.toString('base64'),report_kind:'resolution',related_post_id:a};
+  assert.equal((await call('/api/posts','POST',{...input,related_post_id:far})).status,400);
+  response=await call('/api/posts','POST',input);assert.equal(response.status,201);
+  const evidence=(await response.json()).post;
+  assert.equal(evidence.report_kind,'resolution');
+  let original=(await app.store.get(a)).post;
+  assert.equal(postLifecycle(original,now).status,'active');
+  const group=groupIncidents([original,evidence],now)[0];
+  assert.equal(group.active.length,1);assert.equal(group.resolution_reports.length,1);
+  assert.equal((await call('/api/posts/'+a+'/resolution','PUT',{resolution_id:evidence.id},'wrong')).status,403);
+  assert.equal((await call('/api/posts/'+b+'/resolution','PUT',{resolution_id:evidence.id},token)).status,400);
+  assert.equal((await call('/api/posts/'+a+'/resolution','PUT',{resolution_id:evidence.id},token)).status,200);
+  original=(await app.store.get(a)).post;
+  assert.equal(original.resolution_post_id,evidence.id);
+  assert.equal(lifecycleLabel(original,now),'解消の確認報告あり');
+  assert.equal(postLifecycle((await app.store.get(b)).post,now).status,'active');
+  assert.equal(lifecycleLabel(make(a),now+25*3600000),'期限切れ・現在の状況は未確認');
+  assert.equal(make(a).resolved_at,undefined);
+ }finally{
+  await new Promise(resolve=>app.server.close(resolve));await app.store.close();await app.images.close();
+  await rm(directory,{recursive:true,force:true});
+ }
+});

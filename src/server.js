@@ -59,7 +59,7 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
   }
 
   const json = (res, status, value) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); };
-  const publicPost = post => ({...post,photo_location:assessPhotoLocation(post)});
+  const publicPost = post => { const {group_feedback,group_feedback_revision,...safe}=post; return {...safe,photo_location:assessPhotoLocation(post)}; };
   function queueHazard(post, loadPhoto) {
     if (post.hazard?.status !== 'pending') return Promise.resolve();
     return Promise.resolve().then(loadPhoto)
@@ -85,6 +85,10 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
     return {id:'network:' + (req.ip || req.socket?.remoteAddress || 'unknown'),browser:false};
   }
   const fail = (status, message) => Object.assign(new Error(message), { status });
+  function authorize(row,token) {
+    const digest=row.private?.token_hash;
+    if(typeof token!=='string'||typeof digest!=='string'||! /^[a-f0-9]{64}$/.test(digest)||!timingSafeEqual(hash(token),Buffer.from(digest,'hex'))) throw fail(403,'対象の投稿すべての管理リンクが必要です。');
+  }
   async function body(req) {
     const chunks = []; let size = 0;
     // Cloud Functionsの10MBリクエスト上限に収めるためJSON全体は9MB以下に制限する
@@ -106,11 +110,51 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         if (!String(req.headers['content-type']).startsWith('application/json')) throw fail(415,'JSONを送信してください。');
       }
       if (url.pathname === '/api/posts' && req.method === 'GET') return json(res,200,(await store.list()).sort(comparePhotoFreshness).map(publicPost));
+      if(url.pathname==='/api/incident-groups' && req.method==='PUT') {
+        const input=await body(req);
+        if(!input||!Array.isArray(input.ids)||input.ids.length<1||input.ids.length>30||new Set(input.ids).size!==input.ids.length||input.ids.some(id=>typeof id!=='string'||! /^[a-f0-9-]{36}$/.test(id))||!['merge','split','reset'].includes(input.action)||(input.action==='merge'&&input.ids.length<2)) throw fail(400,'対象の投稿と操作を確認してください。');
+        await store.regroup(input.ids,input.action==='reset'?null:randomUUID(),rows=>{
+          for(const row of rows){if(!row)throw fail(404,'投稿が見つかりません。');authorize(row,input.tokens?.[row.post.id]);if(row.post.report_kind==='resolution')throw fail(400,'解消報告は元の投稿に関連付けます。');}
+          if(input.action!=='reset'&&new Set(rows.map(row=>row.post.hazard?.category||'unknown')).size>1)throw fail(400,'同じ災害の種類を選んでください。');
+        });
+        return json(res,200,{saved:true});
+      }
+      const contextMatch=url.pathname.match(/^\/api\/posts\/([a-f0-9-]{36})\/(context|group-feedback|resolution)$/);
+      if(contextMatch) {
+        const row=await store.get(contextMatch[1]);if(!row)throw fail(404,'投稿が見つかりません。');
+        const operation=contextMatch[2];
+        if(operation==='group-feedback'&&req.method==='POST') {
+          const input=await body(req);
+          if(typeof input?.note!=='string'||!input.note.trim()||input.note.length>500)throw fail(400,'修正希望を500文字以内で入力してください。');
+          await limitRequest('group-feedback',requestSubject(req).id,5,60000);
+          for(let attempt=0;attempt<5;attempt++) {
+            const current=await store.get(row.post.id);if(!current)throw fail(404,'投稿が見つかりません。');
+            const revision=current.post.group_feedback_revision||0;
+            const saved=await store.patch(row.post.id,{group_feedback_revision:revision+1,group_feedback:[...(current.post.group_feedback||[]),{note:input.note.trim(),at:new Date(clock()).toISOString()}].slice(-10)},post=>(post.group_feedback_revision||0)===revision);
+            if(saved)return json(res,200,{saved:true});
+          }
+          throw fail(409,'もう一度送信してください。');
+        }
+        authorize(row,String(req.headers.authorization||'').replace(/^Bearer /,''));
+        if(operation==='context'&&req.method==='GET')return json(res,200,{feedback:row.post.group_feedback||[]});
+        if(operation==='resolution'&&req.method==='PUT') {
+          const input=await body(req),evidence=typeof input?.resolution_id==='string'?await store.get(input.resolution_id):null;
+          if(row.post.report_kind==='resolution'||evidence?.post.report_kind!=='resolution'||evidence.post.related_post_id!==row.post.id)throw fail(400,'この投稿に関連する解消報告を選んでください。');
+          const saved=await store.patch(row.post.id,{resolved_at:new Date(clock()).toISOString(),resolution_post_id:evidence.post.id});
+          if(!saved)throw fail(404,'投稿が見つかりません。');return json(res,200,publicPost(saved));
+        }
+        throw fail(405,'対応していない操作です。');
+      }
       if (url.pathname === '/api/posts' && req.method === 'POST') {
         const input = await body(req);
         if (!validPoint(input) || typeof input.description !== 'string' || !input.description.trim() || input.description.length > 2000) throw fail(400,'場所と1〜2000文字の説明文が必要です。');
         if (!Array.isArray(input.samples) || input.samples.length > 120) throw fail(400,'GPSデータが不正です。');
         if (input.client_now !== undefined && !Number.isFinite(input.client_now)) throw fail(400,'GPSデータが不正です。');
+        if(input.report_kind!==undefined&&!['situation','resolution'].includes(input.report_kind))throw fail(400,'投稿の種類が不正です。');
+        if(input.report_kind==='resolution') {
+          const related=typeof input.related_post_id==='string'?await store.get(input.related_post_id):null;
+          if(!related||related.post.report_kind==='resolution'||distance(input,related.post)>500)throw fail(400,'500m以内の元の災害投稿を選んでください。');
+        }
         const now = Date.now();
         const samples = input.samples;
         if (samples.some(s => !validPoint(s) || !Number.isFinite(s.accuracy) || s.accuracy < 0 || !Number.isFinite(s.recorded_at))) throw fail(400,'GPSデータが不正です。');
@@ -165,7 +209,8 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
           }
         }
         const post = { id, latitude:input.latitude, longitude:input.longitude, description:input.description.trim(), created_at:new Date().toISOString(), image_url:`/images/${id}.jpg`, image_storage:images.driver, gps:gpsResult(input,gpsSamples), metadata, provenance, streetview, ai:{status:'pending',result:'unknown',reason:'未検証・解析待ち'} };
-        if (input.hazard_consent === true) post.hazard = pendingHazard();
+        if(input.report_kind==='resolution'){post.report_kind='resolution';post.related_post_id=input.related_post_id;}
+        if (input.hazard_consent === true && post.report_kind!=='resolution') post.hazard = pendingHazard();
         try { await store.create(post,{token_hash:hash(token).toString('hex'),gps_samples:gpsSamples,ai_consent:input.ai_consent===true}); }
         catch (e) {
           await images.delete(id).catch(()=>console.error('投稿失敗後の写真の削除に失敗しました。'));

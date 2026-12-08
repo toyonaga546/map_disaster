@@ -14,30 +14,31 @@ export function distanceMeters(a, b) {
 export function groupIncidents(posts, now = Date.now()) {
   const groups = [];
   const observedAt = post => photoTime(post).taken_at || post.created_at;
-  for (const post of [...posts].sort((a,b) => observedAt(a).localeCompare(observedAt(b)) || a.id.localeCompare(b.id))) {
+  for (const post of posts.filter(post=>post.report_kind!=='resolution').sort((a,b) => observedAt(a).localeCompare(observedAt(b)) || a.id.localeCompare(b.id))) {
     const category = post.hazard?.status === 'complete' ? post.hazard.category : 'unknown';
     const start = Date.parse(observedAt(post));
     const state = postLifecycle(post, now);
     const end = Date.parse(post.resolved_at || state.expires_at);
-    let group = groups.find(item => category !== 'unknown' && category !== 'other' &&
+    let group = post.incident_group ? groups.find(item=>item.id===post.incident_group) : groups.find(item => !item.manual && category !== 'unknown' && category !== 'other' &&
       item.category === category && start < item.end &&
       item.posts.every(member => distanceMeters(member, post) <= 200));
     if (!group) {
-      group = {id:post.id, category, posts:[], end};
+      group = {id:post.incident_group || post.id,manual:!!post.incident_group, category, posts:[], end};
       groups.push(group);
     }
     group.posts.push(post);
     group.end = Math.max(group.end, end);
   }
   return groups.map(group => ({...group,
+    resolution_reports:posts.filter(post=>post.report_kind==='resolution' && group.posts.some(member=>member.id===post.related_post_id)),
     active:group.posts.filter(post => postLifecycle(post, now).status === 'active')
   }));
 }
 
 export function incidentTimeline(group) {
-  return [...group.posts]
+  return [...group.posts,...(group.resolution_reports || [])]
     .sort(comparePhotoFreshness)
-    .map(post => ({post, time:post.created_at, label:'投稿', note:post.description, image:post.image_url}));
+    .map(post => ({post, time:post.created_at, label:post.report_kind==='resolution'?'解消の確認報告（投稿者の報告）':'投稿', note:post.description, image:post.image_url}));
 }
 
 // 一覧・地図とも、撮影日時が新しい代表投稿を基準に並べる。

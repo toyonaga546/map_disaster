@@ -147,3 +147,7 @@ body{overflow-x:hidden}
 }
 
 .vote-reference{font-size:12px;line-height:1.8;padding:10px 12px;background:#fff7ec;color:#885312;border-radius:8px}
+
+.source-badge{display:inline-block;font-size:.75rem;font-weight:700;padding:.2em .55em;border-radius:6px;background:#e5edf2;color:#294a60;margin:.2em .4em .2em 0}.source-author{background:#f6eada;color:#755020}.source-community{background:#e2efe7;color:#28533d}.verification-summary li{margin:.7em 0}.lifecycle-expired{border-left:4px solid #947347}.lifecycle-resolved{border-left:4px solid #527f70}.group-choices{max-height:240px;overflow:auto;border:1px solid #dce3df;padding:12px}.group-choices label{margin:8px 0}
+
+#related-post-field[hidden]{display:none}.source-badge{white-space:nowrap}#group-links{overflow-wrap:anywhere}#resolution-candidates article+article{margin-top:18px;border-top:1px solid var(--border);padding-top:18px}

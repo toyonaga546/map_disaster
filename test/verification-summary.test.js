@@ -63,7 +63,7 @@ test('投稿詳細を画像・説明・投票・まとめの順に表示し、�
   const content={innerHTML:''}, dialog={open:false,show(){this.open=true;},addEventListener(){}};
   const context={activeDetail:null,activeDetailPost:null,stopVoteLocation(){},$:id=>id==='detail-content'?content:dialog,
     api:async()=>({post,history:[],priority:[]}),date:s=>s,escape:s=>String(s??''),
-    photoVoteSection:()=>'<section>投票欄</section>',
+    lifecycleHTML:()=>'', photoVoteSection:()=>'<section>投票欄</section>',
     verificationSummaryHTML:()=>'<section>確認結果まとめ</section>',
     hazardDetails:()=>'',provenanceHTML:()=>'',synthidReviewHTML:()=>'',photoLocationHTML:()=>'',photoTimeLabel:()=>'',streetviewHTML:()=>'<section>比較写真</section>',
     aiLabel:()=>'',map:{setView(){}},toast:message=>assert.fail(message)};
@@ -106,4 +106,12 @@ test('AI関与が疑われる投稿は、AI推定の危険度にかかわらず�
     assert.match(result.reason,/AIによる生成・加工の疑い.*浸水が見られる/);
   }
   assert.equal(hazardDisplay({provenance:{status:'invalid'},hazard}).level,'high');
+});
+
+test('確認結果はシステム・投稿者・現地からの回答の出所を保持する',()=>{
+ const result=verificationSummary({provenance:{status:'ai_generated'},synthid_review:{result:'detected'}});
+ assert.ok(result.findings.some(item=>item.source==='system'&&item.text.includes('記録')));
+ assert.ok(result.findings.some(item=>item.source==='author'&&item.text.includes('電子透かし')));
+ assert.ok(result.findings.some(item=>item.source==='community'&&item.text.includes('回答')));
+ assert.deepEqual(result.findings.map(item=>item.text),result.notes);
 });

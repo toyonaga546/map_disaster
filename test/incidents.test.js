@@ -53,3 +53,16 @@ test('一覧は最新投稿の新しい順に並び、代表投稿と履歴対�
   assert.equal(groupMapTarget(archivedGroups[0], true).members.length, 1);
   assert.equal(groupMapTarget(archivedGroups[0], true).representative.id, 'res');
 });
+
+test('手動のまとまりを優先し、自動への復帰と解消報告の時系列を分離する',()=>{
+ const a={...post('a'),incident_group:'manual'},b={...post('b',1,140),incident_group:'manual'},c=post('c');
+ const evidence={...post('evidence',2),report_kind:'resolution',related_post_id:'a'};
+ const groups=groupIncidents([a,b,c,evidence],start+3*3600000);
+ const manual=groups.find(group=>group.manual);
+ assert.deepEqual(manual.posts.map(post=>post.id),['a','b']);
+ assert.equal(manual.active.length,2);
+ assert.equal(manual.resolution_reports.length,1);
+ assert.equal(incidentTimeline(manual)[0].label,'解消の確認報告（投稿者の報告）');
+ assert.equal(groups.length,2);
+ assert.equal(groupIncidents([{...a,incident_group:null},c],start).length,1);
+});

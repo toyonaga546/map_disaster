@@ -134,3 +134,16 @@ test('Firestoreでも日時付き回答の更新と共有回数制限をトラ�
   assert.equal(decisions.filter(result=>result.allowed).length,5);
   assert.equal((await store.consumeRateLimit('rate',5,60000,now+60000)).allowed,true);
 });
+
+test('Firestoreのまとまり修正は全投稿の権限検証後に一括保存し、拒否時は全件を保持する',async()=>{
+ const store=firestoreStore(memoryFirestore());
+ for(const id of ['one','two'])await store.create({id},{token_hash:id});
+ await assert.rejects(store.regroup(['one','two'],'manual',rows=>{assert.equal(rows[1].private.token_hash,'two');throw new Error('denied');}));
+ assert.equal((await store.get('one')).post.incident_group,undefined);
+ await store.regroup(['one','two'],'manual',()=>{});
+ assert.equal((await store.get('one')).post.incident_group,'manual');
+ assert.equal((await store.get('two')).post.incident_group,'manual');
+ await store.regroup(['one'],null,()=>{});
+ assert.equal((await store.get('one')).post.incident_group,null);
+ assert.equal((await store.get('two')).post.incident_group,'manual');
+});
