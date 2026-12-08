@@ -35,6 +35,8 @@ test('Cloud Functions環境の設定をランタイムの値から作る', () =>
   assert.equal(env.DB_DRIVER, 'firestore'); assert.equal(env.STORAGE_DRIVER, 'firebase');
   assert.equal(env.FIREBASE_PROJECT_ID, 'demo-project'); assert.equal(env.FIREBASE_STORAGE_BUCKET, 'demo-bucket.appspot.com');
   assert.equal(env.APP_ORIGIN, 'https://demo-project.web.app');
+  assert.match(env.APP_ALLOWED_ORIGINS, /https:\/\/demo-project\.firebaseapp\.com/);
+  assert.match(env.APP_ALLOWED_ORIGINS, /https:\/\/disaster\.reesuke\.com/);
   const fallback = configureEnv({ GCLOUD_PROJECT: 'demo-project', FIREBASE_CONFIG: 'not json', APP_ORIGIN: 'https://example.test' });
   assert.equal(fallback.FIREBASE_STORAGE_BUCKET, 'demo-project.firebasestorage.app'); assert.equal(fallback.APP_ORIGIN, 'https://example.test');
 });

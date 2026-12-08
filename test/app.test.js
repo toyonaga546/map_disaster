@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import sharp from 'sharp';
-import { createApp } from '../src/server.js';
+import { createApp, parseAllowedOrigins } from '../src/server.js';
+import { lifecycleLabel } from '../public/lifecycle.js';
 import { gpsResult, distance, priority } from '../src/domain.js';
 import { compareImages } from '../src/ai.js';
 
@@ -412,6 +413,49 @@ test('詳細パネルを開くと投稿地点へ地図が移動し、「地図�
   assert.equal(moved.coords[0], 35.6812);
   assert.equal(moved.coords[1], 139.7671);
   assert.equal(moved.zoom, 16);
+});
+
+test('複数オリジン・リバースプロキシの許可判定と表示期限ラベルの文言を検証', async () => {
+  const multi = parseAllowedOrigins({
+    APP_ORIGIN: 'https://disaster.reesuke.com/, https://adv-ex2-map-diseater.web.app',
+    APP_ALLOWED_ORIGINS: 'https://adv-ex2-map-diseater.firebaseapp.com'
+  });
+  assert.equal(multi.has('https://disaster.reesuke.com'), true);
+  assert.equal(multi.has('https://adv-ex2-map-diseater.web.app'), true);
+  assert.equal(multi.has('https://adv-ex2-map-diseater.firebaseapp.com'), true);
+  assert.equal(multi.has('https://attacker.example'), false);
+
+  const proxied = parseAllowedOrigins({}, { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'disaster.reesuke.com' });
+  assert.equal(proxied.has('https://disaster.reesuke.com'), true);
+
+  const now = Date.parse('2026-12-08T00:00:00Z');
+  const activePost = { created_at: new Date(now).toISOString(), hazard: { category: 'flood' } };
+  assert.equal(lifecycleLabel(activePost, now), '現在の投稿に表示中');
+  assert.equal(lifecycleLabel(activePost, now + 24 * 3600000), '期限切れ・現在の状況は未確認');
+
+  // 表示期限の案内文が期限内と期限切れの両方で意味の通じる表現になるか確認する
+  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const fnCode = source.slice(source.indexOf('function lifecycleHTML(post)'));
+  const ctx = {
+    postLifecycle: p => ({ status: p._expired ? 'expired' : 'active', expires_at: '2026-12-09T00:00:00Z' }),
+    lifecycleLabel: p => p._expired ? '期限切れ・現在の状況は未確認' : '現在の投稿に表示中',
+    date: () => '2026/12/09 09:00',
+    escape: s => String(s),
+    $: () => ({}),
+    api: async () => ({}),
+    refresh: async () => {},
+    toast: () => {},
+    setFormError: () => {}
+  };
+  vm.createContext(ctx);
+  vm.runInContext(fnCode.slice(0, fnCode.indexOf("$('detail-content').addEventListener")), ctx);
+  const activeHtml = ctx.lifecycleHTML({ ...activePost, _expired: false });
+  assert.match(activeHtml, /現在の投稿に表示中/);
+  assert.match(activeHtml, /過去の投稿/);
+  assert.match(activeHtml, /復旧を意味しません/);
+  const expiredHtml = ctx.lifecycleHTML({ ...activePost, _expired: true });
+  assert.match(expiredHtml, /自動表示期間/);
+  assert.match(expiredHtml, /過去の投稿/);
 });
 
 

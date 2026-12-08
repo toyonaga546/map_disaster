@@ -13,6 +13,11 @@ export function configureEnv(env = process.env) {
   env.FIREBASE_PROJECT_ID ??= project;
   env.FIREBASE_STORAGE_BUCKET ??= bucket || (project && `${project}.firebasestorage.app`);
   env.APP_ORIGIN ??= project && `https://${project}.web.app`;
+  // Firebaseの別ドメインと独自ドメインからの書き込みも許可対象に含める
+  env.APP_ALLOWED_ORIGINS ??= project && [
+    `https://${project}.firebaseapp.com`,
+    'https://disaster.reesuke.com'
+  ].join(',');
   return env;
 }
 

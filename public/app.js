@@ -11,6 +11,8 @@ let posts=[], composing=false, picking=false, watch=null, gpsTimer=null, gpsStal
 let manualPoint=false;
 let activeDetailPost=null;
 function toast(message) { $('toast').textContent=message; $('toast').hidden=false; clearTimeout(toast.timer); toast.timer=setTimeout(()=>$('toast').hidden=true,5500); }
+// モーダルダイアログはTop Layerに表示されトーストが裏に隠れるため、ダイアログ内にもエラーを表示する
+function setFormError(id, message='') { const element=$(id); if(!element)return; element.textContent=message; element.hidden=!message; }
 let browserClientId;
 function clientIdentifier() {
   if (browserClientId) return browserClientId;
@@ -319,6 +321,7 @@ function fillSynthidReview(post) {
 
 $('synthid-review-form').onsubmit = async event => {
   event.preventDefault();
+  setFormError('manage-error');
   const button = $('save-synthid');
   button.disabled = true;
   try {
@@ -329,7 +332,7 @@ $('synthid-review-form').onsubmit = async event => {
     });
     toast('SynthIDの手動確認結果を保存しました。');
     await refresh();
-  } catch (error) { toast(error.message); }
+  } catch (error) { setFormError('manage-error', error.message); toast(error.message); }
   finally { button.disabled = false; }
 };
 
@@ -455,7 +458,7 @@ function renderFeed() {
       escape(latest.image_url) + '" alt="代表の投稿写真" loading="lazy"><time>' +
       escape(photoTimeLabel(latest)) + '</time><small>' + date(latest.created_at) + ' 投稿</small><p>' + escape(latest.description.slice(0,85)) +
       '</p><div class="tags"><span class="tag">' + label + ' · 投稿' + group.posts.length +
-      '件</span><span class="tag unknown">' + (group.active.length?'期限内の報告':group.posts.some(post=>postLifecycle(post).status==='expired')?'期限切れ・現在の状況は未確認':'解消の確認報告あり') +
+      '件</span><span class="tag unknown">' + (group.active.length?'現在の投稿に表示中':group.posts.some(post=>postLifecycle(post).status==='expired')?'期限切れ・現在の状況は未確認':'解消の確認報告あり') +
       '</span></div></button>';
   }).join('') : '<div class="empty"><h3>該当する投稿がありません</h3></div>';
   markers.clearLayers();
@@ -543,7 +546,7 @@ function startGPS(){
   gpsTimer=setTimeout(()=>{gpsTimer=null;if(!samples.length)$('gps-state').textContent='取得できませんでした。待機を続けますが場所は手動で指定できます。';},GPS_WINDOW_MS);
 }
 $('new-post').onclick=()=>{
-  composing=true;manualPoint=false;imageData=null;$('post-form').reset();fillRelatedPosts();$('preview').hidden=true;
+  composing=true;manualPoint=false;imageData=null;$('post-form').reset();fillRelatedPosts();$('preview').hidden=true;setFormError('compose-error');
   if(previewURL)URL.revokeObjectURL(previewURL);
   $('detail').close();const center=map.getCenter();setPoint(center.lat,center.lng);$('compose').showModal();startGPS();
 };
@@ -556,9 +559,9 @@ map.on('click',e=>{if(picking){manualPoint=true;setPoint(e.latlng.lat,e.latlng.l
 [$('latitude'),$('longitude')].forEach(input=>input.oninput=()=>manualPoint=true);
 $('return-compose').onclick=()=>{picking=false;$('return-compose').hidden=true;$('compose').showModal();};
 $('photo').onchange=()=>{
-  imageData=null;const file=$('photo').files[0];
+  imageData=null;const file=$('photo').files[0];setFormError('compose-error');
   if(!file)return;
-  if(file.size>6_000_000){$('photo').value='';$('preview').hidden=true;toast('写真は6MB以下にしてください。');return;}
+  if(file.size>6_000_000){$('photo').value='';$('preview').hidden=true;setFormError('compose-error','写真は6MB以下にしてください。');toast('写真は6MB以下にしてください。');return;}
   if(previewURL)URL.revokeObjectURL(previewURL);
   previewURL=URL.createObjectURL(file);$('preview').src=previewURL;$('preview').hidden=false;
 };
@@ -579,7 +582,7 @@ $('locate').onclick=()=>{
   showCurrentLocation();
 };
 $('post-form').onsubmit=async event=>{
-  event.preventDefault();const button=$('submit-post');button.disabled=true;button.textContent='投稿を保存中…';
+  event.preventDefault();const button=$('submit-post');button.disabled=true;button.textContent='投稿を保存中…';setFormError('compose-error');
   try{
     const file=$('photo').files[0];if(!file)throw new Error('写真を選択してください。');
     if(file.size>6_000_000)throw new Error('写真は6MB以下にしてください。');
@@ -593,7 +596,7 @@ $('post-form').onsubmit=async event=>{
     $('compose').close();posts.unshift(result.post);renderFeed();await showDetail(result.post.id);
     if(!$('detail').open){$('detail-content').textContent='投稿は保存されました。詳細は後ほど開き直してください。';$('detail').show();}
     const box=document.createElement('section');box.className='verification-block';const title=document.createElement('strong');title.textContent='投稿を保存しました。専用の管理リンク';const anchor=document.createElement('a');anchor.href=link;anchor.className='management-link';anchor.textContent=link;const note=document.createElement('p');note.textContent='このリンクは今回のみ表示します。コピーして保管してください。リンクを知る人は編集・削除できます。';box.append(title,anchor,note);$('detail-content').prepend(box);
-  }catch(e){toast(e.message);}finally{button.disabled=false;button.textContent='この場所の状況を投稿する →';}
+  }catch(e){setFormError('compose-error',e.message);toast(e.message);}finally{button.disabled=false;button.textContent='この場所の状況を投稿する →';}
 };
 //詳細画面
 async function showDetail(id){
@@ -667,11 +670,11 @@ let manager=null;
 async function management(){
   const match=location.hash.match(/^#manage=([a-f0-9-]{36})\.([A-Za-z0-9_-]{43})$/);
   if(!match)return;
-  manager={id:match[1],token:match[2]};
+  manager={id:match[1],token:match[2]};setFormError('manage-error');
   try{const {post}=await api(`/api/posts/${manager.id}`);$('edit-description').value=post.description;fillSynthidReview(post);await fillContextManagement(post);if($('detail').open)$('detail').close();if(!$('manage').open)$('manage').showModal();}catch(e){toast(e.message);}
 }
-$('manage-form').onsubmit=async e=>{e.preventDefault();try{await api(`/api/posts/${manager.id}`,{method:'PATCH',headers:{'Content-Type':'application/json',Authorization:`Bearer ${manager.token}`},body:JSON.stringify({description:$('edit-description').value})});toast('変更を保存しました。');$('manage').close();await refresh();}catch(e){toast(e.message);}};
-$('delete-post').onclick=async()=>{if(!confirm('この投稿と写真を削除しますか？'))return;try{await api(`/api/posts/${manager.id}`,{method:'DELETE',headers:{'Content-Type':'application/json',Authorization:`Bearer ${manager.token}`}});$('manage').close();history.replaceState(null,'','/');await refresh();toast('投稿を削除しました。');}catch(e){toast(e.message);}};
+$('manage-form').onsubmit=async e=>{e.preventDefault();setFormError('manage-error');try{await api(`/api/posts/${manager.id}`,{method:'PATCH',headers:{'Content-Type':'application/json',Authorization:`Bearer ${manager.token}`},body:JSON.stringify({description:$('edit-description').value})});toast('変更を保存しました。');$('manage').close();await refresh();}catch(e){setFormError('manage-error',e.message);toast(e.message);}};
+$('delete-post').onclick=async()=>{if(!confirm('この投稿と写真を削除しますか？'))return;setFormError('manage-error');try{await api(`/api/posts/${manager.id}`,{method:'DELETE',headers:{'Content-Type':'application/json',Authorization:`Bearer ${manager.token}`}});$('manage').close();history.replaceState(null,'','/');await refresh();toast('投稿を削除しました。');}catch(e){setFormError('manage-error',e.message);toast(e.message);}};
 window.addEventListener('hashchange',management);
 window.addEventListener('pagehide',stopGPS);
 window.addEventListener('pagehide',stopVoteLocation);
@@ -679,8 +682,17 @@ showCurrentLocation(true);
 
 function lifecycleHTML(post) {
  const state=postLifecycle(post);
+ const expiresText=state.expires_at?date(state.expires_at):'不明';
+ // 自動非表示の意味が直感的に伝わるよう状態別に説明文を出し分ける
+ const message=post.resolved_at
+   ?'確認を記録した日時 '+date(post.resolved_at)
+   :post.report_kind==='resolution'
+     ?'元の投稿の管理者による確認前も、参考報告として時系列に残ります。'
+     :state.status==='expired'
+       ?'自動表示期間（'+expiresText+' まで）を過ぎたため、「過去の投稿」へ移動しました。時間経過による自動移動であり、現地の復旧を意味しません。'
+       :'この投稿は '+expiresText+' まで「現在の投稿」に表示され、その後は自動で「過去の投稿」へ移動します（時間経過による自動移動であり、現地の復旧を意味しません）。';
  return '<section class="verification-block lifecycle-'+state.status+'"><strong>'+escape(lifecycleLabel(post))+'</strong><p>'+
- (post.resolved_at?'確認を記録した日時 '+date(post.resolved_at):post.report_kind==='resolution'?'元の投稿の管理者による確認前も、参考報告として時系列に残ります。':'表示期限 '+(state.expires_at?date(state.expires_at):'不明')+'。期限切れは復旧を意味しません。')+'</p>'+
+ message+'</p>'+
  (post.resolution_post_id?'<button class="secondary" data-evidence-post="'+post.resolution_post_id+'">解消の根拠写真を見る</button>':'')+
  (post.related_post_id?'<button class="secondary" data-evidence-post="'+post.related_post_id+'">元の災害投稿を見る</button>':'')+'</section>';
 }
@@ -705,15 +717,17 @@ async function fillContextManagement(post){
 }
 $('group-form').onsubmit=async event=>{
  event.preventDefault();
+ setFormError('manage-error');
  const ids=[...document.querySelectorAll('[name="group-post"]:checked')].map(input=>input.value);
  const tokens={[manager.id]:manager.token};
- for(const line of $('group-links').value.split(/\r?\n/)){if(!line.trim())continue;const match=line.trim().match(/#manage=([a-f0-9-]{36})\.([A-Za-z0-9_-]{43})$/);if(!match){toast('管理リンクの形式を確認してください。');return;}tokens[match[1]]=match[2];}
- try{await api('/api/incident-groups',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids,tokens,action:$('group-action').value})});await refresh();toast('まとまりを保存しました。');}catch(error){toast(error.message);}
+ for(const line of $('group-links').value.split(/\r?\n/)){if(!line.trim())continue;const match=line.trim().match(/#manage=([a-f0-9-]{36})\.([A-Za-z0-9_-]{43})$/);if(!match){setFormError('manage-error','管理リンクの形式を確認してください。');toast('管理リンクの形式を確認してください。');return;}tokens[match[1]]=match[2];}
+ try{await api('/api/incident-groups',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids,tokens,action:$('group-action').value})});await refresh();toast('まとまりを保存しました。');}catch(error){setFormError('manage-error',error.message);toast(error.message);}
 };
 $('resolution-candidates').onclick=async event=>{
  const button=event.target.closest('[data-confirm-resolution]');if(!button)return;
  button.disabled=true;
- try{await api('/api/posts/'+manager.id+'/resolution',{method:'PUT',headers:{'Content-Type':'application/json',Authorization:'Bearer '+manager.token},body:JSON.stringify({resolution_id:button.dataset.confirmResolution})});await refresh();toast('解消の確認報告を記録しました。');}catch(error){toast(error.message);}finally{button.disabled=false;}
+ setFormError('manage-error');
+ try{await api('/api/posts/'+manager.id+'/resolution',{method:'PUT',headers:{'Content-Type':'application/json',Authorization:'Bearer '+manager.token},body:JSON.stringify({resolution_id:button.dataset.confirmResolution})});await refresh();toast('解消の確認報告を記録しました。');}catch(error){setFormError('manage-error',error.message);toast(error.message);}finally{button.disabled=false;}
 };
 
 await refresh().catch(e=>toast(e.message));await management();
