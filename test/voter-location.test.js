@@ -31,7 +31,7 @@ test('継続測位で範囲外・更新停止時に投票を止め、遅い応�
   const buttons=[{},{}],state={},timers=[];
   let clock=1000,onPosition,onError,cleared=0,result='verified',pending;
   const panel={isConnected:true,querySelector:()=>state,querySelectorAll:()=>buttons};
-  const context={Date:{now:()=>clock},navigator:{geolocation:{
+  const context={AbortSignal,Date:{now:()=>clock},navigator:{geolocation:{
     watchPosition(success,error){onPosition=success;onError=error;return 1;},clearWatch(){cleared++;}
   }},setTimeout(fn,delay){timers.push({fn,delay});return timers.length;},clearTimeout(){},
   api:async()=>pending || {status:result,reason:result}};
@@ -40,13 +40,13 @@ test('継続測位で範囲外・更新停止時に投票を止め、遅い応�
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
   const position=(time,latitude=35)=>{clock=time;onPosition({coords:{latitude,longitude:139,accuracy:10},timestamp:time});};
   context.start(panel,'post');
-  assert.ok(buttons.every(button=>button.disabled));
+  assert.ok(buttons.every(button=>!button.disabled));
   position(1000);position(5000);position(9000);
   clock=31000;timers[0].fn();await flush();
   assert.ok(buttons.every(button=>!button.disabled));
   assert.equal(cleared,0);
   result='away';position(32000,35.006);
-  assert.ok(buttons.every(button=>button.disabled));
+  assert.ok(buttons.every(button=>!button.disabled));
   await flush();
   assert.equal(state.textContent,'away');
   result='verified';position(36000);await flush();
@@ -54,7 +54,7 @@ test('継続測位で範囲外・更新停止時に投票を止め、遅い応�
   let resolvePending;
   pending=new Promise(resolve=>resolvePending=resolve);
   position(40000);
-  assert.ok(buttons.every(button=>button.disabled));
+  assert.ok(buttons.every(button=>!button.disabled));
   const expiry=timers.at(-1);
   clock=70000;expiry.fn();
   assert.match(state.textContent,/更新が途切れ/);
@@ -74,5 +74,67 @@ test('継続測位で範囲外・更新停止時に投票を止め、遅い応�
   assert.match(state.textContent,/許可/);
   assert.ok(buttons.every(button=>button.disabled));
   assert.equal(cleared,1);
+});
+
+
+test('確認中の投票は最後の選択だけを確定し、範囲外・閉じる操作では確定しない', async () => {
+  const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
+  const code=source.slice(source.indexOf('let voteLocation = null;'),source.indexOf('function synthidReviewHTML(post)'));
+  const buttons=[{},{}],nodes={
+    '#vote-location-state':{},'#vote-pending-state':{},'#photo-vote-summary':{}
+  },timers=[],votes=[];
+  let clock=1000,onPosition,onError,resolveLocation;
+  const panel={isConnected:true,querySelector:selector=>nodes[selector],querySelectorAll:()=>buttons};
+  const context={AbortSignal,Date:{now:()=>clock},navigator:{geolocation:{
+    watchPosition(success,error){onPosition=success;onError=error;return 1;},clearWatch(){}
+  }},setTimeout(fn,delay){timers.push({fn,delay});return timers.length;},clearTimeout(){},
+  localStorage:{getItem:()=> 'a'.repeat(64)},posts:[],activeDetail:null,
+  photoVoteSummary:()=> 'saved',toast(){},
+  api:async(url,options)=>{
+    if(url.endsWith('/vote-location'))return new Promise(resolve=>resolveLocation=resolve);
+    votes.push(JSON.parse(options.body).choice);
+    return {genuine:0,false:1};
+  }};
+  vm.createContext(context);
+  vm.runInContext(code+'globalThis.select=submitPhotoVote;globalThis.stop=stopVoteLocation;',context);
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  const position=time=>{clock=time;onPosition({coords:{latitude:35,longitude:139,accuracy:10},timestamp:time});};
+  await context.select('genuine',panel,'post');
+  assert.match(nodes['#vote-pending-state'].textContent,/仮受付/);
+  assert.equal(votes.length,0);
+  await context.select('false',panel,'post');
+  position(1000);position(5000);position(9000);
+  await flush();
+  assert.equal(votes.length,0);
+  resolveLocation({status:'verified',reason:'near'});
+  await flush();
+  assert.deepEqual(votes,['false']);
+  assert.match(nodes['#vote-pending-state'].textContent,/確定しました/);
+  position(13000);await flush();
+  resolveLocation({status:'verified',reason:'near'});await flush();
+  assert.equal(votes.length,1);
+
+  context.stop();
+  clock=20000;
+  await context.select('genuine',panel,'post');
+  position(20000);position(24000);position(28000);await flush();
+  resolveLocation({status:'away',reason:'far'});await flush();
+  assert.match(nodes['#vote-pending-state'].textContent,/取り消し/);
+  assert.equal(votes.length,1);
+
+  context.stop();
+  clock=40000;
+  await context.select('genuine',panel,'post');
+  position(40000);position(44000);position(48000);await flush();
+  context.stop();
+  resolveLocation({status:'verified',reason:'late'});await flush();
+  assert.equal(votes.length,1);
+  assert.match(nodes['#vote-pending-state'].textContent,/取り消し/);
+
+  clock=60000;
+  await context.select('genuine',panel,'post');
+  onError({code:1});
+  assert.match(nodes['#vote-pending-state'].textContent,/取り消し/);
+  assert.equal(votes.length,1);
 });
 
