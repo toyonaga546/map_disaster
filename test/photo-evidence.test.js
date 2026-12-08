@@ -59,7 +59,7 @@ test('撮影日時不明・未来・時差未確認・GPS不明は時間で緩�
 test('総評は時刻を三択の一言にし、計算理由や撮影日時を重複表示しない',()=>{
   const p={...post('one',1,5000),provenance:{status:'ai_generated'}};
   const result=verificationSummary(p);
-  assert.ok(result.notes.some(note=>note.startsWith('投稿時の位置情報と、指定された場所の整合性に注意が必要です。')));
+  assert.ok(result.notes.includes('投稿時の位置情報と、指定された場所の整合性に注意が必要です。'));
   assert.ok(result.notes.includes('時刻に問題あり'));
   assert.ok(!result.notes.some(note=>/時速40km|許容距離|^撮影 /.test(note)));
   assert.ok(!result.notes.some(note=>note.includes('大きな矛盾は見つかりません')));
