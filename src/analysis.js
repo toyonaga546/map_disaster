@@ -1,5 +1,6 @@
 import { distance } from './domain.js';
 import { compareImages } from './ai.js';
+import { comparePhotoFreshness } from '../public/photo-evidence.js';
 
 const unavailable = reason => ({ status: 'unavailable', result: 'unknown', reason });
 
@@ -14,7 +15,7 @@ export async function analyzePost({ store, imageStoreFor, post, consent, request
     const current = await images.read(post.id);
     const previous = (await store.listConsenting())
       .filter(p => p.id !== post.id && p.created_at < post.created_at && distance(p, post) <= 100)
-      .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+      .sort(comparePhotoFreshness)[0];
     const streetviews = await Promise.all((post.streetview?.status === 'available' ? post.streetview.images ?? [] : [])
       .map(async ({ heading }) => ({ heading, bytes: await images.read(post.id, `streetview-${heading}`) })));
     return await compareImages(current, previous ? await imageStoreFor(previous).read(previous.id) : null, request, streetviews);

@@ -64,6 +64,12 @@ test('継続測位で範囲外・更新停止時に投票を止め、遅い応�
   pending=null;
   position(71000);await flush();
   assert.ok(buttons.every(button=>!button.disabled));
+  // GPS時刻がシステム時刻より少し進んでいる場合でも配列の時間幅は30秒以内に収まる
+  position(75000);await flush();
+  clock=100000;onPosition({coords:{latitude:35,longitude:139,accuracy:10},timestamp:104000});await flush();
+  const recorded=Array.from(vm.runInContext('voteLocation.samples.map(item=>item.recorded_at)',context));
+  assert.deepEqual(recorded,[75000,104000]);
+  assert.ok(recorded.at(-1)-recorded[0]<=30000);
   onError({code:1});
   assert.match(state.textContent,/許可/);
   assert.ok(buttons.every(button=>button.disabled));
