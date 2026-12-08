@@ -27,3 +27,29 @@ select{font:inherit;display:block;width:100%;margin-top:8px;padding:10px;border:
 .summary-evidence{border-left-color:#476b80;background:#f0f5f8}
 .verification-details{margin:18px 0 26px;border:1px solid var(--border);border-radius:8px;padding:14px}
 .verification-details>summary{font-size:13px;font-weight:600;cursor:pointer;line-height:1.7}
+
+.vote-panel{margin:24px 0;padding:22px;border:1px solid var(--border);border-radius:14px;background:#fff}
+.vote-panel h2{font-size:18px;margin:0 0 18px}
+.vote-empty{padding:16px;border-radius:8px;background:#f5f7f3;color:var(--muted);font-size:13px;line-height:1.7}
+.vote-results{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.vote-results>div{display:flex;flex-direction:column;gap:7px;padding:16px;background:#edf4ee;border-radius:10px;color:#245748}
+.vote-results>div+div{background:#faf1e7;color:#885312}
+.vote-results span{font-size:12px}
+.vote-results strong{font-size:30px;line-height:1.2}
+.vote-results strong small{font-size:15px;margin-left:3px}
+.vote-total{font-size:11px;color:var(--muted);line-height:1.7;margin:12px 0 22px}
+.vote-question{font-size:14px;font-weight:650;margin:18px 0 6px}
+.vote-hint{font-size:12px;color:var(--muted);line-height:1.8;margin:0 0 16px}
+.vote-actions{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.vote-choice{min-height:54px;padding:13px 10px;border:1px solid #cad9ce;border-radius:9px;background:#f6faf5;color:#245748;font-size:13px;font-weight:600;line-height:1.6}
+.vote-disagree{border-color:#e1d2c3;background:#fffbf6;color:#885312}
+.vote-choice:hover{box-shadow:0 0 0 2px #24574820}
+.vote-choice[aria-pressed="true"]{outline:2px solid currentColor;outline-offset:2px}
+.vote-feedback{margin-top:18px;padding:14px;background:#f5f7f3;border-radius:9px}
+.vote-feedback p{font-size:12px;line-height:1.8;margin:0}
+.vote-feedback p+p{margin-top:6px;color:var(--muted)}
+.vote-feedback .vote-location-away,.vote-feedback .vote-location-unknown{color:#885312}
+.vote-guidance{margin-top:18px;border-top:1px solid var(--border);padding-top:14px}
+.vote-guidance summary{font-size:12px;color:var(--muted);cursor:pointer}
+.vote-guidance p{font-size:11px;line-height:1.9;color:var(--muted)}
+@media(max-width:480px){.vote-panel{padding:16px}.vote-actions{grid-template-columns:1fr}.vote-results>div{padding:12px}.vote-results strong{font-size:26px}}

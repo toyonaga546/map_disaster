@@ -28,7 +28,7 @@ test('500m以内を精度込みで確認し、遠方・境界・古い測位を�
 test('継続測位で範囲外・更新停止時に投票を止め、遅い応答で再有効化しない', async () => {
   const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
   const code=source.slice(source.indexOf('let voteLocation = null;'),source.indexOf('function photoVoteSection(post)'));
-  const buttons=[{},{}],state={},timers=[];
+  const buttons=[{dataset:{photoVote:"genuine"}},{dataset:{photoVote:"false"}}],state={},timers=[];
   let clock=1000,onPosition,onError,cleared=0,result='verified',pending;
   const panel={isConnected:true,querySelector:()=>state,querySelectorAll:()=>buttons};
   const context={AbortSignal,Date:{now:()=>clock},navigator:{geolocation:{
@@ -59,14 +59,14 @@ test('継続測位で範囲外・更新停止時に投票を止め、遅い応�
   clock=70000;expiry.fn();
   assert.match(state.textContent,/更新が途切れ/);
   resolvePending({status:'verified',reason:'old success'});await flush();
-  assert.ok(buttons.every(button=>button.disabled));
+  assert.ok(buttons.every(button=>!button.disabled));
   assert.match(state.textContent,/更新が途切れ/);
   pending=null;
   position(71000);await flush();
   assert.ok(buttons.every(button=>!button.disabled));
   onError({code:1});
   assert.match(state.textContent,/許可/);
-  assert.ok(buttons.every(button=>button.disabled));
+  assert.ok(buttons.every(button=>!button.disabled));
   assert.equal(cleared,1);
 });
 
@@ -74,7 +74,7 @@ test('継続測位で範囲外・更新停止時に投票を止め、遅い応�
 test('確認中の投票は最後の選択だけを確定し、範囲外・閉じる操作では確定しない', async () => {
   const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
   const code=source.slice(source.indexOf('let voteLocation = null;'),source.indexOf('function synthidReviewHTML(post)'));
-  const buttons=[{},{}],nodes={
+  const buttons=[{dataset:{photoVote:"genuine"}},{dataset:{photoVote:"false"}}],nodes={
     '#vote-location-state':{},'#vote-pending-state':{},'#photo-vote-summary':{}
   },timers=[],votes=[];
   let clock=1000,onPosition,onError,resolveLocation;
@@ -130,5 +130,41 @@ test('確認中の投票は最後の選択だけを確定し、範囲外・閉�
   onError({code:1});
   assert.match(nodes['#vote-pending-state'].textContent,/取り消し/);
   assert.equal(votes.length,1);
+});
+
+
+test('範囲外で取り消した後も投票を押し直して位置確認から再試行できる', async () => {
+  const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
+  const code=source.slice(source.indexOf('let voteLocation = null;'),source.indexOf('function synthidReviewHTML(post)'));
+  const buttons=[{dataset:{photoVote:'genuine'}},{dataset:{photoVote:'false'}}];
+  const nodes={'#vote-location-state':{},'#vote-pending-state':{},'#photo-vote-summary':{}};
+  const panel={isConnected:true,querySelector:key=>nodes[key],querySelectorAll:()=>buttons};
+  let clock=1000,onPosition,watches=0,closed=0,result='away',committed=0;
+  const context={AbortSignal,Date:{now:()=>clock},navigator:{geolocation:{
+    watchPosition(success){onPosition=success;watches++;return watches;},clearWatch(){closed++;}
+  }},setTimeout(){return 1;},clearTimeout(){},localStorage:{getItem:()=> 'a'.repeat(64)},
+  posts:[],activeDetail:null,photoVoteSummary:()=>'',toast(){},
+  api:async url=>{
+    if(url.endsWith('/vote-location'))return {status:result,reason:result};
+    committed++;return {genuine:1,false:0};
+  }};
+  vm.createContext(context);
+  vm.runInContext(code+'globalThis.select=submitPhotoVote;',context);
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  const position=time=>{clock=time;onPosition({coords:{latitude:35,longitude:139,accuracy:10},timestamp:time});};
+  await context.select('genuine',panel,'one');
+  position(1000);position(5000);position(9000);await flush();
+  assert.equal(committed,0);
+  assert.ok(buttons.every(button=>!button.disabled));
+  assert.equal(buttons[0].ariaPressed,'false');
+  assert.match(nodes['#vote-pending-state'].textContent,/取り消し/);
+  clock=20000;result='verified';
+  await context.select('false',panel,'one');
+  assert.equal(watches,2);
+  assert.equal(closed,1);
+  assert.equal(buttons[1].ariaPressed,'true');
+  position(20000);position(24000);position(28000);await flush();
+  assert.equal(committed,1);
+  assert.match(nodes['#vote-pending-state'].textContent,/確定しました/);
 });
 
