@@ -6,7 +6,7 @@ import { assessPhotoLocation, photoTimeLabel } from './photo-evidence.js';
 const $ = id => document.getElementById(id);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date = value => new Date(value).toLocaleString('ja-JP',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
-let posts=[], composing=false, picking=false, watch=null, gpsTimer=null, samples=[], imageData=null, previewURL=null, pickingPin=null, currentPin=null, activeDetail=null;
+let posts=[], composing=false, picking=false, watch=null, gpsTimer=null, samples=[], gpsPositioned=false, imageData=null, previewURL=null, pickingPin=null, currentPin=null, activeDetail=null;
 let manualPoint=false;
 let activeDetailPost=null;
 function toast(message) { $('toast').textContent=message; $('toast').hidden=false; clearTimeout(toast.timer); toast.timer=setTimeout(()=>$('toast').hidden=true,5500); }
@@ -411,26 +411,40 @@ $('feed').onclick = event => {
   else void showDetail(card.dataset.post);
 };
 function setPoint(lat,lng){$('latitude').value=lat.toFixed(6);$('longitude').value=lng.toFixed(6);if(pickingPin)map.removeLayer(pickingPin);pickingPin=L.circleMarker([lat,lng],{radius:12,color:'#245748',weight:3,fillOpacity:.25}).addTo(map);}
-function stopGPS(){if(watch!==null)navigator.geolocation.clearWatch(watch);watch=null;clearTimeout(gpsTimer);}
-// 最大30秒間GPSを継続取得し、一時エラーや無移動タイムアウトで取得済みデータを失わないようにする
+function stopGPS(){if(watch!==null)navigator.geolocation.clearWatch(watch);watch=null;clearTimeout(gpsTimer);gpsTimer=null;}
+// フォームを開いている間はGPS監視を継続し、最新測位から30秒以内のデータだけを残す
+const GPS_WINDOW_MS=30000;
+function pruneGPSSamples(list,latestTime){
+  return list
+    .filter(sample=>Number.isFinite(sample.recorded_at)&&latestTime-sample.recorded_at>=0&&latestTime-sample.recorded_at<=GPS_WINDOW_MS)
+    .sort((a,b)=>a.recorded_at-b.recorded_at)
+    .slice(-120);
+}
 function startGPS(){
-  stopGPS(); samples=[];
+  stopGPS(); samples=[]; gpsPositioned=false;
   if(!navigator.geolocation){$('gps-state').textContent='このブラウザはGPSを利用できません。場所は手動で指定できます。';return;}
-  $('gps-state').textContent='取得許可を確認中…（最大30秒）';
+  $('gps-state').textContent='取得許可を確認中…（直近30秒分を保持）';
   watch=navigator.geolocation.watchPosition(position=>{
-    samples.push({latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy,recorded_at:position.timestamp});samples=samples.slice(-120);
-    if(samples.length===1&&!manualPoint){setPoint(position.coords.latitude,position.coords.longitude);map.setView([position.coords.latitude,position.coords.longitude],16);}
-    $('gps-state').textContent=`取得中：${samples.length}件 / 測位精度 約${Math.round(position.coords.accuracy)}m`;
+    const sample={latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy,recorded_at:position.timestamp};
+    if(!Number.isFinite(sample.recorded_at))return;
+    const latest=samples.length?Math.max(samples[samples.length-1].recorded_at,sample.recorded_at):sample.recorded_at;
+    // 最新値より古いキャッシュ測位は破棄し、逆行によるウィンドウずれを防ぐ
+    if(samples.length&&sample.recorded_at<samples[samples.length-1].recorded_at)return;
+    samples=pruneGPSSamples([...samples,sample],latest);
+    if(gpsTimer!==null){clearTimeout(gpsTimer);gpsTimer=null;}
+    if(!gpsPositioned&&!manualPoint){gpsPositioned=true;setPoint(position.coords.latitude,position.coords.longitude);map.setView([position.coords.latitude,position.coords.longitude],16);}
+    $('gps-state').textContent=`取得中：${samples.length}件（直近30秒） / 測位精度 約${Math.round(position.coords.accuracy)}m`;
   },error=>{
     if(error.code===1){
       stopGPS();
       $('gps-state').textContent='位置情報は許可されていません。判定不可として投稿できます。';
       return;
     }
-    // すでに測位済みの場合は取得中表示を維持し、30秒タイマーまで継続待機する
+    // すでに測位済みの場合は取得中表示を維持し、一時エラーで監視を止めない
     if(!samples.length)$('gps-state').textContent='位置情報を取得できません。場所は手動で指定できます。';
   },{enableHighAccuracy:true,maximumAge:0,timeout:30000});
-  gpsTimer=setTimeout(()=>{stopGPS();$('gps-state').textContent=samples.length?`取得完了：${samples.length}件（30秒）`:'取得できませんでした。場所は手動で指定できます。';},30000);
+  // 初回測位が30秒以内に得られない場合のみ案内を出し、監視自体は入力完了まで継続する
+  gpsTimer=setTimeout(()=>{gpsTimer=null;if(!samples.length)$('gps-state').textContent='取得できませんでした。待機を続けますが場所は手動で指定できます。';},GPS_WINDOW_MS);
 }
 $('new-post').onclick=()=>{
   composing=true;manualPoint=false;imageData=null;$('post-form').reset();$('preview').hidden=true;
