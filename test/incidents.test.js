@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { groupIncidents, incidentTimeline } from '../public/incidents.js';
+import { groupIncidents, incidentTimeline, selectIncidentGroups, groupMapTarget } from '../public/incidents.js';
 
 const start = Date.parse('2026-11-24T00:00:00Z');
 function post(id, hours = 0, longitude = 139, category = 'flood') {
@@ -33,4 +33,23 @@ test('現在の範囲には有効な投稿だけを含め、時系列には期�
   assert.deepEqual(incidentTimeline(group).map(event=>event.post.id), ['c','b','a']);
   assert.deepEqual(incidentTimeline(group).map(event=>event.label),
     ['投稿','投稿','投稿']);
+});
+
+test('一覧は最新投稿の新しい順に並び、代表投稿と履歴対象を正しく選ぶ', () => {
+  const older = post('old', 0, 139, 'flood');
+  const middle = { ...post('mid', 5, 139.02, 'road'), hazard: { status: 'complete', category: 'road', level: 'caution' } };
+  const newer = { ...post('new', 10, 139, 'flood'), hazard: { status: 'complete', category: 'flood', level: 'high' } };
+  const resolved = { ...post('res', 12, 139.05, 'fire'), resolved_at: new Date(start + 13 * 3600000).toISOString() };
+  const all = [older, middle, newer, resolved];
+
+  const activeGroups = selectIncidentGroups(all, { now: start + 14 * 3600000 });
+  // olderとnewerのグループは最新が10時間目なので、5時間目のmiddleより先頭に来る
+  assert.deepEqual(activeGroups.map(g => g.posts.map(p => p.id)), [['old', 'new'], ['mid']]);
+  assert.equal(groupMapTarget(activeGroups[0], false).representative.id, 'new');
+  assert.equal(groupMapTarget(activeGroups[0], false).representative.hazard.level, 'high');
+
+  const archivedGroups = selectIncidentGroups(all, { archive: true, now: start + 14 * 3600000 });
+  assert.deepEqual(archivedGroups.map(g => g.posts.map(p => p.id)), [['res']]);
+  assert.equal(groupMapTarget(archivedGroups[0], true).members.length, 1);
+  assert.equal(groupMapTarget(archivedGroups[0], true).representative.id, 'res');
 });

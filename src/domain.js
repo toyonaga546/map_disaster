@@ -1,7 +1,9 @@
+import { comparePhotoFreshness, assessPhotoLocation, PHOTO_POLICY } from '../public/photo-evidence.js';
+
 const MAX_ACCURACY_METERS = 1000;
 const BASE_ALLOWANCE_METERS = 300;
-// 異常ジャンプとみなす移動速度の上限（約162km/h）
-const MAX_SPEED_MPS = 45;
+// 撮影時刻の評価と同じ40km/h。測位誤差・ジャンプ余裕は別途加える。
+const MAX_SPEED_MPS = PHOTO_POLICY.speed_kmh / 3.6;
 const JUMP_BUFFER_METERS = 100;
 const MIN_WEIGHT_ACCURACY = 5;
 const GPS_DISCLAIMER = 'GPSは写真の撮影場所や真偽を証明しません。';
@@ -106,7 +108,7 @@ function weightedCenter(samples) {
 export function gpsResult(point, samples) {
   const list = Array.isArray(samples) ? samples : [];
   const usable = list.filter(s => validPoint(s) && Number.isFinite(s.accuracy) && s.accuracy >= 0 && s.accuracy <= MAX_ACCURACY_METERS);
-  if (!usable.length) return { status: 'unknown', label: '判定不可', reason: 'GPSを取得できないか、測位精度が不足しています。' };
+  if (!usable.length) return { status: 'unknown', label: '確認できず', reason: 'GPSを取得できないか、測位精度が不足しています。' };
 
   if (usable.length === 1) {
     const single = usable[0];
@@ -114,9 +116,12 @@ export function gpsResult(point, samples) {
     const ok = meters <= BASE_ALLOWANCE_METERS + single.accuracy;
     return {
       status: ok ? 'consistent' : 'attention',
-      label: ok ? '位置情報に大きな矛盾なし' : '位置情報に注意が必要',
+      label: ok ? '指定場所の近くから投稿されています' : '指定場所と投稿時の現在地が離れています（要確認）',
       distance: meters,
       accuracy: Math.round(single.accuracy),
+      current_distance: meters,
+      current_accuracy: Math.round(single.accuracy),
+      motion_anomaly: false,
       count: list.length,
       reason: `1件の測位データから判定。${GPS_DISCLAIMER}`
     };
@@ -162,18 +167,22 @@ export function gpsResult(point, samples) {
 
   return {
     status: ok ? 'consistent' : 'attention',
-    label: ok ? '位置情報に大きな矛盾なし' : '位置情報に注意が必要',
+    label: ok ? '指定場所の近くから投稿されています' : '指定場所と投稿時の現在地が離れています（要確認）',
     distance: displayDistance,
     accuracy: displayAccuracy,
+    current_distance: latestMeters,
+    current_accuracy: Math.round(latest.accuracy),
+    motion_anomaly: excessiveJumps,
     count: list.length,
     reason
   };
 }
 export function priority(posts) {
-  const score = p => (p.gps.status === 'consistent' ? 1 : 0) + (p.ai.result === 'consistent' ? 1 : 0);
-  const latest = [...posts].sort((a,b) => b.created_at.localeCompare(a.created_at));
-  const ranked = [...latest].filter(p => score(p) > 0).sort((a,b) => score(b)-score(a));
-  return [...new Map([...latest.slice(0,3), ...ranked.slice(0,3)].map(p => [p.id,p])).values()];
+  const score = p => (assessPhotoLocation(p).status === 'consistent' ? 1 : 0) + (p.ai?.result === 'consistent' ? 1 : 0);
+  const latest = [...posts].sort(comparePhotoFreshness);
+  // Freshness always wins over auxiliary evidence. Unknown dates follow known dates.
+  const ranked = latest.filter(p => score(p) > 0);
+  return [...new Map([...latest.slice(0,3), ...ranked.slice(0,3)].map(p => [p.id,p])).values()].sort(comparePhotoFreshness);
 }
 
 export function voterLocationResult(point, samples, now = Date.now()) {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import sharp from 'sharp';
 import { createApp } from '../src/server.js';
 import { gpsResult, distance, priority } from '../src/domain.js';
@@ -68,7 +69,9 @@ test('時系列GPSデータによる重み付き評価・スパイク除外・�
   assert.equal(gpsResult(point,movingArrival).status,'consistent');
 });
 test('最新3件と整合性上位3件を重複なく選ぶ',()=>{
-  const posts=Array.from({length:8},(_,i)=>({id:String(i),created_at:`2026-10-${String(20-i).padStart(2,'0')}`,gps:{status:i>4?'consistent':'unknown'},ai:{result:'unknown'}}));
+  const posts=Array.from({length:8},(_,i)=>({id:String(i),created_at:`2026-10-${String(20-i).padStart(2,'0')}T12:00:00Z`,
+    metadata:{taken_at:`2026-10-${String(20-i).padStart(2,'0')}T12:00:00Z`,taken_at_timezone:'offset'},
+    gps:{status:i>4?'consistent':'unknown',distance:10,accuracy:10},ai:{result:'unknown'}}));
   const result=priority(posts);
   assert.deepEqual(result.map(p=>p.id),['0','1','2','5','6','7']);
   assert.equal(new Set(priority(posts.slice(4)).map(p=>p.id)).size,4);
@@ -102,6 +105,31 @@ test('不正な座標・画像・GPSと異なるオリジンを拒否',async()=>
   const input=await fixture();
   for(const change of [{latitude:91},{description:''},{image:'data:image/svg+xml;base64,PHN2Zz4='},{samples:[{latitude:0,longitude:0,accuracy:-1,recorded_at:Date.now()}]}])assert.equal((await request('/api/posts','POST',{...input,...change})).status,400);
   const response=await fetch(base+'/api/posts',{method:'POST',headers:{'Content-Type':'application/json',Origin:'https://attacker.example'},body:JSON.stringify(input)});assert.equal(response.status,403);
+});
+test('端末時計がサーバーとずれていても投稿を受理し、基準時刻から離れた測位だけでは拒否しない',async()=>{
+  const input=await fixture();
+  const skewedNow=Date.now()-3_600_000;
+  const skewed=await request('/api/posts','POST',{...input,client_now:skewedNow,samples:[{latitude:35.68,longitude:139.76,accuracy:10,recorded_at:skewedNow}]});
+  assert.equal(skewed.status,201);
+  assert.equal(skewed.body.post.gps.status,'consistent');
+
+  // client_nowが無くサーバー時刻と大きく離れた測位でも投稿は保存しGPSのみ判定不可にする
+  const stale=await request('/api/posts','POST',{...input,samples:[{latitude:35.68,longitude:139.76,accuracy:10,recorded_at:skewedNow}]});
+  assert.equal(stale.status,201);
+  assert.equal(stale.body.post.gps.status,'unknown');
+
+  assert.equal((await request('/api/posts','POST',{...input,client_now:'invalid'})).status,400);
+  await request('/api/posts/'+skewed.body.post.id,'DELETE',null,skewed.body.management_token);
+  await request('/api/posts/'+stale.body.post.id,'DELETE',null,stale.body.management_token);
+});
+test('6MBを超える写真と9MBを超える送信データは413で拒否する',async()=>{
+  const input=await fixture();
+  // 6MB超の画像はデコード後のサイズ検査で拒否する
+  const overPhoto={...input,image:'data:image/jpeg;base64,'+Buffer.alloc(6_000_001).toString('base64')};
+  assert.equal((await request('/api/posts','POST',overPhoto)).status,413);
+  // 7MBの画像をBase64化した約9.3MBの送信データはリクエストボディ上限で拒否する
+  const overBody={...input,image:'data:image/jpeg;base64,'+Buffer.alloc(7_000_000).toString('base64')};
+  assert.equal((await request('/api/posts','POST',overBody)).status,413);
 });
 test('同一地点履歴とAI未設定状態を表示しDB再オープン後も保存される',async()=>{
   const a=(await request('/api/posts','POST',await fixture())).body.post;
@@ -261,5 +289,125 @@ test('表示期限は種類別で、期限ちょうどに履歴へ移り、解�
   const post = {created_at:new Date(start).toISOString(),last_confirmed_at:new Date(start+3600000).toISOString()};
   assert.equal(postLifecycle(post,start+24*3600000).status,'active');
   assert.equal(postLifecycle({...post,resolved_at:new Date(start).toISOString()},start).status,'resolved');
+});
+
+test('GPS取得は継続して直近30秒のサンプルだけ保持し、一時エラーやタイムアウトでデータを失わない', async () => {
+  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function stopGPS()');
+  const end = source.indexOf("$('new-post').onclick", start);
+  let onSuccess, onError, watchOptions, clearedWatch = false, pointMoves = 0;
+  const timers = [], clearedTimers = [];
+  const gpsState = { textContent: '' };
+  const context = {
+    watch: null, gpsTimer: null, gpsStaleTimer: null, samples: [], gpsPositioned: false, manualPoint: false,
+    $: id => id === 'gps-state' ? gpsState : null,
+    setPoint: () => { pointMoves++; }, map: { setView: () => {} },
+    setTimeout: (fn, delay) => { timers.push({ fn, delay }); return timers.length; },
+    clearTimeout: id => { if (id) clearedTimers.push(id); },
+    navigator: { geolocation: {
+      watchPosition: (ok, err, opts) => { onSuccess = ok; onError = err; watchOptions = opts; return 1; },
+      clearWatch: () => { clearedWatch = true; }
+    } }
+  };
+  vm.createContext(context);
+  vm.runInContext(source.slice(start, end) + 'startGPS();', context);
+  assert.equal(watchOptions.timeout, 30000);
+
+  // 未取得のまま30秒経過したときは案内を表示しつつ監視は止めない
+  timers.find(t => t.delay === 30000).fn();
+  assert.equal(clearedWatch, false);
+  assert.match(gpsState.textContent, /取得できませんでした/);
+
+  // 未来時刻の測位は無視し、初回測位の阻害を防ぐ
+  onSuccess({ coords: { latitude: 35.68, longitude: 139.76, accuracy: 12 }, timestamp: Date.now() + 10000 });
+  assert.equal(context.samples.length, 0);
+
+  onSuccess({ coords: { latitude: 35.68, longitude: 139.76, accuracy: 12 }, timestamp: 1000 });
+  assert.equal(context.samples.length, 1);
+  assert.equal(pointMoves, 1);
+  assert.match(gpsState.textContent, /取得中：1件（直近30秒）/);
+
+  // 一時エラーやタイムアウトが発生しても取得済みデータを維持して待機を続ける
+  onError({ code: 3 });
+  assert.equal(clearedWatch, false);
+  assert.match(gpsState.textContent, /取得中：1件（直近30秒）/);
+
+  // 30秒を超えて入力が続いていた場合は古いサンプルを捨てて直近30秒分だけを残す
+  onSuccess({ coords: { latitude: 35.6801, longitude: 139.7601, accuracy: 10 }, timestamp: 25000 });
+  onSuccess({ coords: { latitude: 35.6802, longitude: 139.7602, accuracy: 8 }, timestamp: 45000 });
+  assert.deepEqual([...context.samples.map(s => s.recorded_at)], [25000, 45000]);
+  assert.match(gpsState.textContent, /取得中：2件（直近30秒）/);
+
+  // 同一タイムスタンプの重複と最新値より古いキャッシュ測位は無視する
+  onSuccess({ coords: { latitude: 35.6802, longitude: 139.7602, accuracy: 8 }, timestamp: 45000 });
+  onSuccess({ coords: { latitude: 35.68, longitude: 139.76, accuracy: 20 }, timestamp: 30000 });
+  assert.deepEqual([...context.samples.map(s => s.recorded_at)], [25000, 45000]);
+
+  // ウィンドウが1件に戻っても初回の自動座標セットは再実行しない
+  onSuccess({ coords: { latitude: 35.6803, longitude: 139.7603, accuracy: 9 }, timestamp: 80000 });
+  assert.deepEqual([...context.samples.map(s => s.recorded_at)], [80000]);
+  assert.equal(pointMoves, 1);
+
+  // 90秒間更新が途切れたときは再取得を促す案内を表示する
+  timers.filter(t => t.delay === 90000).at(-1).fn();
+  assert.match(gpsState.textContent, /測位の更新が止まっています/);
+  assert.match(gpsState.textContent, /GPSを再取得/);
+
+  // 許可拒否のときだけ即時に監視を停止する
+  clearedWatch = false;
+  clearedTimers.length = 0;
+  vm.runInContext('startGPS();', context);
+  onError({ code: 1 });
+  assert.equal(clearedWatch, true);
+  assert.ok(clearedTimers.length > 0);
+  assert.match(gpsState.textContent, /許可されていません/);
+});
+
+test('詳細パネルを開くと投稿地点へ地図が移動し、「地図でこの場所を見る」でも再移動する', async () => {
+  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('async function showDetail(id)');
+  const end = source.indexOf('//管理リンクと起動', start);
+  const post = {
+    id: 'one', image_url: '/images/one.jpg', created_at: '2026-12-01T00:00:00Z',
+    latitude: 35.6812, longitude: 139.7671, description: '現地報告',
+    gps: { label: 'GPS', reason: 'GPS理由' }, ai: { reason: '比較理由' },
+    metadata: { status: '確認できない', warnings: [] }
+  };
+  let moved = null;
+  const content = { innerHTML: '', onclick: null };
+  const dialog = {
+    open: false,
+    show() { this.open = true; },
+    close() { this.open = false; },
+    addEventListener() {}
+  };
+  const context = {
+    activeDetail: null, activeDetailPost: null, mapMovedByUser: false,
+    $: id => id === 'detail-content' ? content : dialog,
+    api: async () => ({ post, history: [], priority: [] }),
+    stopVoteLocation: () => {}, date: s => s, escape: s => String(s ?? ''),
+    photoVoteSection: () => '', verificationSummaryHTML: () => '',
+    hazardDetails: () => '', provenanceHTML: () => '', synthidReviewHTML: () => '',
+    streetviewHTML: () => '', aiLabel: () => '', photoTimeLabel: () => '', photoLocationHTML: () => '',
+    map: { setView: (coords, zoom) => { moved = { coords, zoom }; } },
+    toast: message => assert.fail(message)
+  };
+  vm.createContext(context);
+  await vm.runInContext(source.slice(start, end) + 'showDetail("one");', context);
+  assert.match(content.innerHTML, /data-focus-map/);
+  assert.equal(dialog.open, true);
+
+  // 詳細を開いた時点で投稿地点へ地図が移動している
+  assert.equal(moved.coords[0], 35.6812);
+  assert.equal(moved.coords[1], 139.7671);
+  moved = null;
+
+  // ボタンを押すと詳細パネルは開いたまま該当座標へ地図を移動する
+  content.onclick({ target: { closest: selector => selector === '[data-focus-map]' ? {} : null } });
+  assert.equal(dialog.open, true);
+  assert.equal(context.mapMovedByUser, true);
+  assert.equal(moved.coords[0], 35.6812);
+  assert.equal(moved.coords[1], 139.7671);
+  assert.equal(moved.zoom, 16);
 });
 

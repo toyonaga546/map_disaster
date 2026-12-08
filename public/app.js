@@ -1,11 +1,12 @@
 import { postLifecycle } from './lifecycle.js';
-import { verificationSummary } from './verification-summary.js';
-import { groupIncidents, incidentTimeline, distanceMeters } from './incidents.js';
+import { verificationSummary, aiInvolvementSuspected } from './verification-summary.js';
+import { groupIncidents, incidentTimeline, distanceMeters, selectIncidentGroups, groupMapTarget } from './incidents.js';
+import { assessPhotoLocation, photoTimeLabel } from './photo-evidence.js';
 
 const $ = id => document.getElementById(id);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date = value => new Date(value).toLocaleString('ja-JP',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
-let posts=[], composing=false, picking=false, watch=null, gpsTimer=null, samples=[], imageData=null, previewURL=null, pickingPin=null, currentPin=null, activeDetail=null;
+let posts=[], composing=false, picking=false, watch=null, gpsTimer=null, gpsStaleTimer=null, samples=[], gpsPositioned=false, imageData=null, previewURL=null, pickingPin=null, currentPin=null, activeDetail=null;
 let manualPoint=false;
 let activeDetailPost=null;
 function toast(message) { $('toast').textContent=message; $('toast').hidden=false; clearTimeout(toast.timer); toast.timer=setTimeout(()=>$('toast').hidden=true,5500); }
@@ -27,11 +28,17 @@ function hazardDisplay(post) {
   const hazard = post.hazard;
   if (hazard?.status === 'complete') {
     const [symbol, type] = hazardTypes.get(hazard.category) || ['？', '種類不明'];
+    // AIによる生成・加工が疑われる写真は、AI推定の危険度を使わず「判断困難」に固定する
+    if (aiInvolvementSuspected(post)) {
+      return { symbol, level:'unknown', label: type + ' · ' + hazardLevels.get('unknown') + '（AI関与の疑い）',
+        reason: '写真にAIによる生成・加工の疑いがあるため、危険度は判断困難としています。' +
+          (hazard.reason ? '（参考：AIの推定理由「' + hazard.reason + '」）' : '') };
+    }
     const level = hazardLevels.has(hazard.level) ? hazard.level : 'unknown';
     return { symbol, level, label: type + ' · ' + hazardLevels.get(level), reason: hazard.reason };
   }
   const pending = hazard?.status === 'pending' && Date.now() - Date.parse(hazard.started_at) < 120000;
-  const label = pending ? '解析中' : hazard ? '判定できません' : '未解析';
+  const label = pending ? '判定中' : hazard ? '判定できず' : '未判定';
   return { symbol:'？', level:'unknown', label, reason:hazard?.reason };
 }
 
@@ -152,7 +159,10 @@ function startVoteLocation(panel, id) {
         now - sample.recorded_at >= 30000 ||
         (job.samples.length && sample.recorded_at <= job.samples.at(-1).recorded_at)) return;
     job.samples.push(sample);
-    job.samples = job.samples.filter(item => now - item.recorded_at <= 30000).slice(-120);
+    // 配列内の最新測位との差も30秒以内に保ち、サーバー側の31秒上限と整合させる
+    job.samples = job.samples
+      .filter(item => now - item.recorded_at <= 30000 && sample.recorded_at - item.recorded_at <= 30000)
+      .slice(-120);
     clearTimeout(job.expiry);
     job.expiry = setTimeout(() => {
       if (voteLocation !== job) return;
@@ -286,15 +296,15 @@ function provenanceHTML(post) {
   const result = post.provenance;
   const labels = {
     ai_generated:'AI生成の記録あり',ai_edited:'AI編集・生成素材の使用記録あり',
-    verified:'生成・編集情報を確認',not_present:'識別情報なし',
-    invalid:'検証できず（整合性エラー）',untrusted:'発行元未確認',unavailable:'確認失敗'
+    verified:'生成・編集情報を確認',not_present:'記録なし',
+    invalid:'署名の破損・不一致',untrusted:'署名の発行元を確認できず',unavailable:'確認できず'
   };
-  return '<section class="verification-block"><strong>画像の生成元 · ' +
-    (labels[result?.status] || '未検証') + '</strong><p>' +
+  return '<section class="verification-block"><strong>AI生成の署名情報（C2PA） · ' +
+    (labels[result?.status] || '未確認') + '</strong><p>' +
     escape(result?.reason || 'この投稿は生成元の検証に対応する前に保存されています。') + '</p>' +
     (result?.issuer ? '<p>署名の発行元 ' + escape(result.issuer) + '</p>' : '') +
     (result?.checked_at ? '<small>投稿時の元画像を検証 · ' + date(result.checked_at) + '</small><br>' : '') +
-    '<small>識別情報がなくてもAI生成の可能性はあります。撮影場所・日時や投稿内容の真偽は、現地情報と合わせて確認してください。</small></section>';
+    '<small>署名情報がなくてもAI生成の可能性はあります。撮影場所・日時や投稿内容の真偽は、現地情報と合わせて確認してください。</small></section>';
 }
 
 function hazardDetails(post) {
@@ -303,8 +313,16 @@ function hazardDetails(post) {
     (reason ? '<p>' + escape(reason) + '</p>' : '') +
     '<br><small>投稿時点の情報です。避難などの判断には自治体の公式情報を確認してください。</small></section>';
 }
-function gpsLabel(p) {return p.gps.status==='consistent'?'GPS：矛盾なし':p.gps.status==='attention'?'GPS：注意が必要':'GPS：判定不可';}
-function aiLabel(p) {return p.ai.status==='pending'?'AI：未検証':p.ai.status!=='complete'?'AI：判定不可':({consistent:'AI：一致の可能性が高い',inconsistent:'AI：不一致の可能性が高い',unknown:'AI：判断困難'}[p.ai.result]);}
+// 投稿時の現在地と指定場所の一致状況を分かりやすいラベルに変換する
+function photoLocationHTML(post) {
+  const result=assessPhotoLocation(post);
+  return '<section class="verification-block"><strong>⌖ GPS・撮影日時 · '+escape(result.label)+
+    '</strong><p>'+escape(photoTimeLabel(post))+'</p><p>'+escape(result.reason)+
+    '</p><small>撮影時刻から投稿時点までを比較します。閲覧者の現在地は使いません。日時不明・未来・時差未確認の場合は時間による緩和を行いません。古い写真は表示順位を下げ、撮影時刻を表示期限の起点にします。</small></section>';
+}
+function gpsLabel(p) {const result=assessPhotoLocation(p);return result.status==='consistent'?'位置・時刻：参考範囲内':result.status==='attention'?'位置・時刻：注意が必要':'位置・時刻：判定不可';}
+// 周辺画像との比較結果であることを明示したAI比較ラベルを返す
+function aiLabel(p) {return p.ai.status==='pending'?'周辺画像との場所比較（AI）：確認中':p.ai.status!=='complete'?'周辺画像との場所比較（AI）：確認できず':({consistent:'周辺画像との場所比較（AI）：一致の可能性が高い',inconsistent:'周辺画像との場所比較（AI）：不一致の可能性が高い',unknown:'周辺画像との場所比較（AI）：判断困難'}[p.ai.result]);}
 const DIRECTIONS={0:'北',90:'東',180:'南',270:'西'};
 function streetviewHTML(p) {
   const s=p.streetview;
@@ -325,7 +343,7 @@ function showIncident(group) {
     ' · 現在表示中 ' + group.active.length + '件</p>' +
     '<p class="muted">点線は報告地点が集まる目安です。被害の境界や通行可能な範囲を示すものではありません。</p>' +
     '<ol class="incident-timeline">' + incidentTimeline(group).map(event =>
-      '<li><time>' + date(event.time) + '</time><h3>' + event.label + '</h3>' +
+      '<li><time>' + escape(photoTimeLabel(event.post)) + '</time><p class="muted">' + date(event.time) + ' 投稿</p><h3>' + event.label + '</h3>' +
       (event.image ? '<img src="' + escape(event.image) + '" alt="現地の報告写真" loading="lazy">' : '') +
       '<p>' + escape(event.note) + '</p><button class="secondary" data-timeline-post="' +
       event.post.id + '">投稿の詳細を開く</button></li>').join('') + '</ol>';
@@ -361,10 +379,10 @@ function bindIncidentInfo(layer, label, group) {
 }
 
 
-function renderIncidentAreas(visible, groups) {
-  const ids = new Set(visible.map(post => post.id));
-  for (const group of groups) {
-    const members = group.active.filter(post => ids.has(post.id));
+// 複数件の投稿が集まるインシデントについて、報告地点を囲む目安の円を描画する
+function renderIncidentAreas(visibleGroups, archive) {
+  for (const group of visibleGroups) {
+    const { members } = groupMapTarget(group, archive);
     if (members.length < 2) continue;
     const center = {
       latitude:members.reduce((sum,post) => sum + post.latitude, 0) / members.length,
@@ -373,7 +391,7 @@ function renderIncidentAreas(visible, groups) {
     const radius = Math.max(...members.map(post => distanceMeters(center, post))) + 30;
     const type = hazardTypes.get(group.category)?.[1] || '種類不明';
     const latest = members.reduce((a,b) => postLifecycle(a).confirmed_at > postLifecycle(b).confirmed_at ? a : b);
-    const label = type + ' · ' + members.length + '件 · 最終確認 ' + date(postLifecycle(latest).confirmed_at);
+    const label = (archive ? '履歴 · ' : '') + type + ' · ' + members.length + '件 · 最終確認 ' + date(postLifecycle(latest).confirmed_at);
     const area = L.circle([center.latitude,center.longitude], {
       radius, color:'#476b80', weight:2, dashArray:'6 5', fillOpacity:0.1
     });
@@ -381,54 +399,50 @@ function renderIncidentAreas(visible, groups) {
   }
 }
 
+// 一覧と地図は同じ撮影日時順・同じ代表投稿で再描画する。
 function renderFeed() {
-  const query=$('search').value.trim().toLowerCase();
+  const query = $('search').value;
   const archive = $('post-view').value === 'archive';
-  const groups = groupIncidents(posts);
-  const visibleGroups = groups.filter(group =>
-    (group.active.length === 0) === archive &&
-    group.posts.some(post => post.description.toLowerCase().includes(query)));
-  const visible = visibleGroups.flatMap(group => group.active);
+  const visibleGroups = selectIncidentGroups(posts, { query, archive });
   $('count').textContent = visibleGroups.length;
   $('feed').innerHTML = visibleGroups.length ? visibleGroups.map(group => {
-    const latest = group.posts[group.posts.length - 1];
+    const latest = groupMapTarget(group, archive).representative;
     const label = hazardTypes.get(group.category)?.[1] || '種類不明';
     return '<button class="report-card" data-post="' + latest.id + '"><img src="' +
-      escape(latest.image_url) + '" alt="最新の投稿写真" loading="lazy"><time>' +
-      date(latest.created_at) + '</time><p>' + escape(latest.description.slice(0,85)) +
+      escape(latest.image_url) + '" alt="代表の投稿写真" loading="lazy"><time>' +
+      escape(photoTimeLabel(latest)) + '</time><small>' + date(latest.created_at) + ' 投稿</small><p>' + escape(latest.description.slice(0,85)) +
       '</p><div class="tags"><span class="tag">' + label + ' · 投稿' + group.posts.length +
       '件</span><span class="tag unknown">' + (archive ? '履歴' : '表示中') +
       '</span></div></button>';
   }).join('') : '<div class="empty"><h3>該当する投稿がありません</h3></div>';
   markers.clearLayers();
 
-  renderIncidentAreas(visible, groups);
-  for (const p of visible.filter(p => postLifecycle(p).status === 'active')) {
-    const group = groups.find(group => group.posts.some(post => post.id === p.id));
-    if (group?.active.length >= 2 && group.active[0].id !== p.id) continue;
-    const { symbol, level, label } = hazardDisplay(p);
-    const { genuine = 0, false: fake = 0 } = p.photo_votes || {};
-    const flagged = group?.active.some(post => {
+  renderIncidentAreas(visibleGroups, archive);
+  for (const group of visibleGroups) {
+    const { members, representative } = groupMapTarget(group, archive);
+    if (!representative) continue;
+    const { symbol, level, label } = hazardDisplay(representative);
+    const flagged = members.some(post => {
       const votes = post.photo_votes || {};
       return reachesVoteThreshold(votes.false || 0, (votes.genuine || 0) + (votes.false || 0));
-    }) || reachesVoteThreshold(fake, genuine + fake);
-    const markerLabel = flagged ? label + ' · 偽と判断した票が25％以上' : label;
+    });
+    const baseLabel = archive ? label + '（履歴）' : label;
+    const markerLabel = flagged ? baseLabel + ' · 「状況と異なる」票が25％以上' : baseLabel;
     const icon = L.divIcon({
       className: 'hazard-marker hazard-' + level + (flagged ? ' hazard-marker-flagged' : ''),
       html: '<span aria-hidden="true">' + symbol + '</span>',
       iconSize: [32, 32], iconAnchor: [16, 32], tooltipAnchor: [0, -28]
     });
-    const members = group?.active || [p];
     const point = [members.reduce((sum,post) => sum + post.latitude,0) / members.length,
       members.reduce((sum,post) => sum + post.longitude,0) / members.length];
     const marker = L.marker(point, { icon, title: markerLabel });
-    if (group && group.posts.length > 1) {
+    if (group.posts.length > 1) {
       const latest = members.reduce((a,b) => postLifecycle(a).confirmed_at > postLifecycle(b).confirmed_at ? a : b);
       const summary = markerLabel + ' · ' + members.length + '件 · 最終確認 ' + date(postLifecycle(latest).confirmed_at);
       bindIncidentInfo(marker, summary, group).addTo(markers);
     } else {
       marker.bindTooltip(markerLabel, {direction:'top'})
-        .on('click', () => showDetail(p.id)).addTo(markers);
+        .on('click', () => showDetail(representative.id)).addTo(markers);
     }
   }
 }
@@ -445,23 +459,53 @@ $('feed').onclick = event => {
   else void showDetail(card.dataset.post);
 };
 function setPoint(lat,lng){$('latitude').value=lat.toFixed(6);$('longitude').value=lng.toFixed(6);if(pickingPin)map.removeLayer(pickingPin);pickingPin=L.circleMarker([lat,lng],{radius:12,color:'#245748',weight:3,fillOpacity:.25}).addTo(map);}
-function stopGPS(){if(watch!==null)navigator.geolocation.clearWatch(watch);watch=null;clearTimeout(gpsTimer);}
+function stopGPS(){if(watch!==null)navigator.geolocation.clearWatch(watch);watch=null;clearTimeout(gpsTimer);gpsTimer=null;clearTimeout(gpsStaleTimer);gpsStaleTimer=null;}
+// フォームを開いている間はGPS監視を継続し、最新測位から30秒以内のデータだけを残す
+const GPS_WINDOW_MS=30000;
+const GPS_STALE_MS=90000;
+function pruneGPSSamples(list,latestTime){
+  return list
+    .filter(sample=>Number.isFinite(sample.recorded_at)&&latestTime-sample.recorded_at>=0&&latestTime-sample.recorded_at<=GPS_WINDOW_MS)
+    .sort((a,b)=>a.recorded_at-b.recorded_at)
+    .slice(-120);
+}
 function startGPS(){
-  stopGPS(); samples=[];
+  stopGPS(); samples=[]; gpsPositioned=false;
   if(!navigator.geolocation){$('gps-state').textContent='このブラウザはGPSを利用できません。場所は手動で指定できます。';return;}
-  $('gps-state').textContent='取得許可を確認中…（最大30秒）';
+  $('gps-state').textContent='取得許可を確認中…（直近30秒分を保持）';
   watch=navigator.geolocation.watchPosition(position=>{
-    samples.push({latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy,recorded_at:position.timestamp});samples=samples.slice(-120);
-    if(samples.length===1&&!manualPoint){setPoint(position.coords.latitude,position.coords.longitude);map.setView([position.coords.latitude,position.coords.longitude],16);}
-    $('gps-state').textContent=`取得中：${samples.length}件 / 測位精度 約${Math.round(position.coords.accuracy)}m`;
-  },error=>{stopGPS();$('gps-state').textContent=error.code===1?'位置情報は許可されていません。判定不可として投稿できます。':'位置情報を取得できません。場所は手動で指定できます。';},{enableHighAccuracy:true,maximumAge:0,timeout:10000});
-  gpsTimer=setTimeout(()=>{stopGPS();$('gps-state').textContent=samples.length?`取得完了：${samples.length}件（30秒）`:'取得できませんでした。場所は手動で指定できます。';},30000);
+    const sample={latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy,recorded_at:position.timestamp};
+    // 未来時刻や直前以前（同一・逆行）のキャッシュ測位は除外する
+    if(!Number.isFinite(sample.recorded_at)||sample.recorded_at>Date.now()+5000)return;
+    if(samples.length&&sample.recorded_at<=samples[samples.length-1].recorded_at)return;
+    samples=pruneGPSSamples([...samples,sample],sample.recorded_at);
+    if(gpsTimer!==null){clearTimeout(gpsTimer);gpsTimer=null;}
+    clearTimeout(gpsStaleTimer);
+    // 一定時間更新が途切れた場合に静止やOS制限による失効を知らせる
+    gpsStaleTimer=setTimeout(()=>{
+      gpsStaleTimer=null;
+      if(samples.length)$('gps-state').textContent=`測位の更新が止まっています：${samples.length}件（送信前に「GPSを再取得」を押してください）`;
+    },GPS_STALE_MS);
+    if(!gpsPositioned&&!manualPoint){gpsPositioned=true;setPoint(position.coords.latitude,position.coords.longitude);map.setView([position.coords.latitude,position.coords.longitude],16);}
+    $('gps-state').textContent=`取得中：${samples.length}件（直近30秒） / 測位精度 約${Math.round(position.coords.accuracy)}m`;
+  },error=>{
+    if(error.code===1){
+      stopGPS();
+      $('gps-state').textContent='位置情報は許可されていません。判定不可として投稿できます。';
+      return;
+    }
+    // すでに測位済みの場合は取得中表示を維持し、一時エラーで監視を止めない
+    if(!samples.length)$('gps-state').textContent='位置情報を取得できません。場所は手動で指定できます。';
+  },{enableHighAccuracy:true,maximumAge:0,timeout:30000});
+  // 初回測位が30秒以内に得られない場合のみ案内を出し、監視自体は入力完了まで継続する
+  gpsTimer=setTimeout(()=>{gpsTimer=null;if(!samples.length)$('gps-state').textContent='取得できませんでした。待機を続けますが場所は手動で指定できます。';},GPS_WINDOW_MS);
 }
 $('new-post').onclick=()=>{
   composing=true;manualPoint=false;imageData=null;$('post-form').reset();$('preview').hidden=true;
   if(previewURL)URL.revokeObjectURL(previewURL);
-  const center=map.getCenter();setPoint(center.lat,center.lng);$('compose').showModal();startGPS();
+  $('detail').close();const center=map.getCenter();setPoint(center.lat,center.lng);$('compose').showModal();startGPS();
 };
+$('retry-gps').onclick=()=>{startGPS();};
 function cleanupCompose(){composing=false;picking=false;stopGPS();$('return-compose').hidden=true;if(pickingPin){map.removeLayer(pickingPin);pickingPin=null;}}
 $('compose').addEventListener('close',()=>{if(!picking)cleanupCompose();});
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$(b.dataset.close).close());
@@ -472,7 +516,7 @@ $('return-compose').onclick=()=>{picking=false;$('return-compose').hidden=true;$
 $('photo').onchange=()=>{
   imageData=null;const file=$('photo').files[0];
   if(!file)return;
-  if(file.size>8_000_000){$('photo').value='';$('preview').hidden=true;toast('写真は8MB以下にしてください。');return;}
+  if(file.size>6_000_000){$('photo').value='';$('preview').hidden=true;toast('写真は6MB以下にしてください。');return;}
   if(previewURL)URL.revokeObjectURL(previewURL);
   previewURL=URL.createObjectURL(file);$('preview').src=previewURL;$('preview').hidden=false;
 };
@@ -496,29 +540,48 @@ $('post-form').onsubmit=async event=>{
   event.preventDefault();const button=$('submit-post');button.disabled=true;button.textContent='投稿を保存中…';
   try{
     const file=$('photo').files[0];if(!file)throw new Error('写真を選択してください。');
+    if(file.size>6_000_000)throw new Error('写真は6MB以下にしてください。');
     imageData=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('写真を読み込めません。'));reader.readAsDataURL(file);});
     stopGPS();
-    const freshSamples=samples.filter(s=>Date.now()-s.recorded_at<=120000);
-    const result=await api('/api/posts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({description:$('description').value,latitude:Number($('latitude').value),longitude:Number($('longitude').value),samples:freshSamples,image:imageData,ai_consent:true,hazard_consent:true})});
+    // サーバーとの時計差で弾かれないよう送信時の端末時刻も併せて送る
+    const clientNow=Date.now();
+    const freshSamples=samples.filter(s=>Math.abs(clientNow-s.recorded_at)<=120000);
+    const result=await api('/api/posts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({description:$('description').value,latitude:Number($('latitude').value),longitude:Number($('longitude').value),samples:freshSamples,client_now:clientNow,image:imageData,ai_consent:true,hazard_consent:true})});
     const link=`${location.origin}/#manage=${result.post.id}.${result.management_token}`;
     $('compose').close();posts.unshift(result.post);renderFeed();await showDetail(result.post.id);
-    if(!$('detail').open){$('detail-content').textContent='投稿は保存されました。詳細は後ほど開き直してください。';$('detail').showModal();}
-    const box=document.createElement('section');box.className='verification-block';const title=document.createElement('strong');title.textContent='投稿を保存しました。専用の管理リンク';const anchor=document.createElement('a');anchor.href=link;anchor.className='management-link';anchor.textContent=link;const note=document.createElement('p');note.textContent='このリンクは今回のみ表示します。コピーして保管してください。リンクを知る人は編集・削除できます。';box.append(title,anchor,note);$('detail-content').prepend(box);map.setView([result.post.latitude,result.post.longitude],16);
+    if(!$('detail').open){$('detail-content').textContent='投稿は保存されました。詳細は後ほど開き直してください。';$('detail').show();}
+    const box=document.createElement('section');box.className='verification-block';const title=document.createElement('strong');title.textContent='投稿を保存しました。専用の管理リンク';const anchor=document.createElement('a');anchor.href=link;anchor.className='management-link';anchor.textContent=link;const note=document.createElement('p');note.textContent='このリンクは今回のみ表示します。コピーして保管してください。リンクを知る人は編集・削除できます。';box.append(title,anchor,note);$('detail-content').prepend(box);
   }catch(e){toast(e.message);}finally{button.disabled=false;button.textContent='この場所の状況を投稿する →';}
 };
 //詳細画面
 async function showDetail(id){
   stopVoteLocation();
   try{
+    const wasOpen=$('detail').open, changed=activeDetail!==id;
     const {post:p,history,priority}=await api(`/api/posts/${id}`);activeDetail=id;activeDetailPost=p;
     const preferred=history.filter(p=>priority.includes(p.id)), others=history.filter(p=>!priority.includes(p.id));
-    const historyHTML=list=>list.map(h=>`<button class="history-item" data-history="${h.id}"><img src="${h.image_url}" alt="過去の投稿写真" loading="lazy"><span>${date(h.created_at)}${h.id===id?' · 表示中':''}<br>${escape(h.description.slice(0,65))}</span></button>`).join('');
-    $('detail-content').innerHTML=`<img class="detail-photo" src="${p.image_url}" alt="現地の投稿写真"><p class="detail-date">${date(p.created_at)} 投稿${p.updated_at?` / ${date(p.updated_at)} 編集`:''}<br>投稿地点 ${p.latitude.toFixed(5)}, ${p.longitude.toFixed(5)}</p><p class="detail-description">${escape(p.description)}</p>${photoVoteSection(p)}<div id="verification-summary" aria-live="polite">${verificationSummaryHTML(p)}</div><details class="verification-details"><summary>詳しい確認結果を見る</summary>${hazardDetails(p)}${provenanceHTML(p)}${synthidReviewHTML(p)}<section class="verification-block"><strong>⌖ GPS · ${escape(p.gps.label)}</strong><p>${p.gps.distance!==undefined?`投稿地点との距離：約${p.gps.distance}m / 精度：約${p.gps.accuracy}m<br>`:''}${escape(p.gps.reason)}</p></section><section class="verification-block"><strong>◇ ${aiLabel(p)}</strong><p>${escape(p.ai.reason)}</p><small>AIは画像の整合性の参考情報です。投稿内容の真偽を保証しません。</small></section>${streetviewHTML(p)}<section class="verification-block"><strong>写真メタデータ · ${escape(p.metadata.status)}</strong><p>撮影日時：${p.metadata.taken_at?date(p.metadata.taken_at):'確認できない'}<br>カメラ：${escape(p.metadata.camera || '確認できない')}<br>編集ソフト：${escape(p.metadata.software || '確認できない')}<br>写真の位置情報：${escape(p.metadata.location || '確認できない')}</p>${p.metadata.warnings.map(w=>`<p>${escape(w)}</p>`).join('')}<small>メタデータがないことは、写真が未編集である証明にはなりません。公開画像からメタデータを除去しています。</small></section><a class="secondary" href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p.latitude},${p.longitude}" target="_blank" rel="noopener noreferrer">Googleで周辺のストリートビューを確認 ↗</a><p class="muted">外部サイトを開きます。撮影時期が現在と異なる場合や、画像が存在しない場合があります。</p></details><h2>同じ場所の投稿 <small>半径100m・${history.length}件</small></h2><p class="muted">最新3件と整合性の補助スコア上位3件を重複なく表示</p>${historyHTML(preferred)}${others.length?`<details><summary>その他の過去投稿 ${others.length}件</summary>${historyHTML(others)}</details>`:''}`;
-    if(!$('detail').open)$('detail').showModal();
+    const historyHTML=list=>list.map(h=>`<button class="history-item" data-history="${h.id}"><img src="${h.image_url}" alt="過去の投稿写真" loading="lazy"><span>${escape(photoTimeLabel(h))}<br>${date(h.created_at)} 投稿${h.id===id?' · 表示中':''}<br>${escape(h.description.slice(0,65))}</span></button>`).join('');
+    $('detail-content').innerHTML=`<img class="detail-photo" src="${p.image_url}" alt="現地の投稿写真"><p class="detail-date">${escape(photoTimeLabel(p))}<br>${date(p.created_at)} 投稿${p.updated_at?` / ${date(p.updated_at)} 編集`:''}<br>投稿地点 ${p.latitude.toFixed(5)}, ${p.longitude.toFixed(5)}</p><button type="button" class="secondary" data-focus-map>⌖ 地図でこの場所を見る</button><p class="detail-description">${escape(p.description)}</p>${photoVoteSection(p)}<div id="verification-summary" aria-live="polite">${verificationSummaryHTML(p)}</div><details class="verification-details"><summary>詳しい確認結果を見る</summary>${hazardDetails(p)}${provenanceHTML(p)}${synthidReviewHTML(p)}${photoLocationHTML(p)}<section class="verification-block"><strong>◇ ${aiLabel(p)}</strong><p>${escape(p.ai.reason)}</p><small>AIが周辺画像と場所の特徴を比べた参考情報です。投稿内容の真偽を保証しません。</small></section>${streetviewHTML(p)}<section class="verification-block"><strong>写真メタデータ · ${escape(p.metadata.status)}</strong><p>撮影日時：${escape(photoTimeLabel(p))}<br>カメラ：${escape(p.metadata.camera || '確認できない')}<br>編集ソフト：${escape(p.metadata.software || '確認できない')}<br>写真の位置情報：${escape(p.metadata.location || '確認できない')}</p>${p.metadata.warnings.map(w=>`<p>${escape(w)}</p>`).join('')}<small>メタデータがないことは、写真が未編集である証明にはなりません。公開画像からメタデータを除去しています。</small></section><a class="secondary" href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p.latitude},${p.longitude}" target="_blank" rel="noopener noreferrer">Googleで周辺のストリートビューを確認 ↗</a><p class="muted">外部サイトを開きます。撮影時期が現在と異なる場合や、画像が存在しない場合があります。</p></details><h2>同じ場所の投稿 <small>半径100m・${history.length}件</small></h2><p class="muted">撮影日時が新しい3件と、確認結果のある3件を撮影日時順に表示（重複除く）。日時不明・未来の写真は後方に表示</p>${historyHTML(preferred)}${others.length?`<details><summary>その他の過去投稿 ${others.length}件</summary>${historyHTML(others)}</details>`:''}`;
+    if(!$('detail').open)$('detail').show();
+    $('detail').scrollTop=0;
+    if(!wasOpen||changed)panToPost(p);
   }catch(e){toast(e.message);}
+}
+// 右側の詳細パネルに隠れない位置（残りの地図領域の中央）へ投稿のピンを移動する
+function panToPost(p){
+  const zoom=16, target=[p.latitude,p.longitude];
+  const covered=typeof matchMedia==='function'&&matchMedia('(max-width:800px)').matches?0:($('detail').offsetWidth||0);
+  if(!covered){map.setView(target,zoom);return;}
+  map.setView(map.unproject(map.project(target,zoom).add([covered/2,0]),zoom),zoom);
 }
 $('detail').addEventListener('close', stopVoteLocation);
 $('detail-content').onclick = event => {
+  const focusMap = event.target.closest('[data-focus-map]');
+  if (focusMap && activeDetailPost) {
+    mapMovedByUser = true;
+    panToPost(activeDetailPost);
+    return;
+  }
   const vote = event.target.closest('[data-photo-vote]');
   if (vote) {
     void submitPhotoVote(vote.dataset.photoVote, vote.closest('#photo-vote'), activeDetail);

@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import exifr from 'exifr';
 import { inspectProvenance } from './provenance.js';
+import { captureMetadata } from './photo-metadata.js';
+import { assessPhotoLocation, comparePhotoFreshness } from '../public/photo-evidence.js';
 import { distance, validPoint, gpsResult, priority, voterLocationResult } from './domain.js';
 import { analyzePost } from './analysis.js';
 import { assessHazard, unavailableHazard } from './hazard.js';
@@ -46,6 +48,7 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
     return ai;
   }
   const json = (res, status, value) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); };
+  const publicPost = post => ({...post,photo_location:assessPhotoLocation(post)});
   function queueHazard(post, loadPhoto) {
     if (post.hazard?.status !== 'pending') return Promise.resolve();
     return Promise.resolve().then(loadPhoto)
@@ -60,8 +63,8 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
   const fail = (status, message) => Object.assign(new Error(message), { status });
   async function body(req) {
     const chunks = []; let size = 0;
-    // Cloud Functions has already consumed the stream and keeps the bytes in rawBody.
-    for await (const chunk of Buffer.isBuffer(req.rawBody) ? [req.rawBody] : req) { size += chunk.length; if(size > 12_000_000) throw fail(413,'送信データが大きすぎます。写真は8MB以下にしてください。'); chunks.push(chunk); }
+    // Cloud Functionsの10MBリクエスト上限に収めるためJSON全体は9MB以下に制限する
+    for await (const chunk of Buffer.isBuffer(req.rawBody) ? [req.rawBody] : req) { size += chunk.length; if(size > 9_000_000) throw fail(413,'送信データが大きすぎます。写真は6MB以下にしてください。'); chunks.push(chunk); }
     try { return JSON.parse(Buffer.concat(chunks)); } catch { throw fail(400,'JSON形式が不正です。'); }
   }
   const handler = async (req, res) => {
@@ -78,18 +81,23 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         if (req.headers.origin && req.headers.origin !== allowed) throw fail(403,'送信元が許可されていません。');
         if (!String(req.headers['content-type']).startsWith('application/json')) throw fail(415,'JSONを送信してください。');
       }
-      if (url.pathname === '/api/posts' && req.method === 'GET') return json(res,200,(await store.list()).sort((a,b)=>b.created_at.localeCompare(a.created_at)));
+      if (url.pathname === '/api/posts' && req.method === 'GET') return json(res,200,(await store.list()).sort(comparePhotoFreshness).map(publicPost));
       if (url.pathname === '/api/posts' && req.method === 'POST') {
         const input = await body(req);
         if (!validPoint(input) || typeof input.description !== 'string' || !input.description.trim() || input.description.length > 2000) throw fail(400,'場所と1〜2000文字の説明文が必要です。');
         if (!Array.isArray(input.samples) || input.samples.length > 120) throw fail(400,'GPSデータが不正です。');
+        if (input.client_now !== undefined && !Number.isFinite(input.client_now)) throw fail(400,'GPSデータが不正です。');
         const now = Date.now();
         const samples = input.samples;
-        if (samples.some(s => !validPoint(s) || !Number.isFinite(s.accuracy) || s.accuracy < 0 || !Number.isFinite(s.recorded_at) || Math.abs(now-s.recorded_at)>120000)) throw fail(400,'GPSデータが不正です。');
+        if (samples.some(s => !validPoint(s) || !Number.isFinite(s.accuracy) || s.accuracy < 0 || !Number.isFinite(s.recorded_at))) throw fail(400,'GPSデータが不正です。');
         if (samples.length && Math.max(...samples.map(s=>s.recorded_at))-Math.min(...samples.map(s=>s.recorded_at)) > 31000) throw fail(400,'GPS取得は30秒以内です。');
+        // 端末時計のズレで投稿自体を拒否しないよう送信時刻基準で直近測位だけ評価対象にする
+        const clockBase = Number.isFinite(input.client_now) ? input.client_now : now;
+        const gpsSamples = samples.filter(s => Math.abs(clockBase - s.recorded_at) <= 120000);
         if (typeof input.image !== 'string' || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(input.image)) throw fail(400,'JPEG・PNG・WebP写真を選択してください。');
         const raw = Buffer.from(input.image.split(',')[1], 'base64');
-        if (!raw.length || raw.length > 8_000_000) throw fail(413,'写真は8MB以下にしてください。');
+        // Base64化してもCloud Functionsの上限内に収まるよう写真本体は6MB以下にする
+        if (!raw.length || raw.length > 6_000_000) throw fail(413,'写真は6MB以下にしてください。');
         let processed;
         let mimeType;
         try {
@@ -103,14 +111,17 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         const provenance = await inspectProvenance(raw, mimeType);
         let metadata = { status:'確認できない', warnings:[] };
         try {
-          const exif = await exifr.parse(raw, ['DateTimeOriginal','Make','Model','Software','latitude','longitude']);
+          const exif = await exifr.parse(raw, {pick:['DateTimeOriginal','OffsetTimeOriginal','Make','Model','Software','latitude','longitude'],reviveValues:false});
           if (exif) {
-            const taken = exif.DateTimeOriginal instanceof Date ? exif.DateTimeOriginal.toISOString() : null;
+            const capture = captureMetadata(exif);
+            const taken = capture.taken_at;
             const warnings = [];
+            // 下の2つの文言は public/verification-summary.js が総評の判定に使うため、変更時は合わせて直す
             if (taken && Date.parse(taken)>now) warnings.push('撮影日時が投稿日時より未来です。EXIFのタイムゾーンは不明な場合があります。');
             if (exif.Software) warnings.push('編集ソフトの情報があります。悪意ある改ざんを示すものではありません。');
             if (validPoint(exif) && distance(input,exif)>1000) warnings.push('写真の位置情報と投稿場所が1km以上離れています。');
-            metadata = { status:'確認済み', taken_at:taken, camera:[exif.Make,exif.Model].filter(Boolean).join(' '), software:String(exif.Software || '').slice(0,200), location:validPoint(exif)?'記録あり（正確な座標は非公開）':'確認できない', warnings };
+            // 警告の有無に応じて読み取り状態を示す文言を分ける
+            metadata = { status: warnings.length ? '読み取り済み（確認事項あり）' : '読み取り済み', ...capture, camera:[exif.Make,exif.Model].filter(Boolean).join(' '), software:String(exif.Software || '').slice(0,200), location:validPoint(exif)?'記録あり（正確な座標は非公開）':'確認できない', warnings };
           }
         } catch { /* Metadata absence must not prevent posting. */ }
         const id = randomUUID(), token = randomBytes(32).toString('base64url');
@@ -128,15 +139,15 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
             view = { info:null, images:null }; streetview = { status:'unavailable', reason:'ストリートビュー画像を保存できませんでした。' };
           }
         }
-        const post = { id, latitude:input.latitude, longitude:input.longitude, description:input.description.trim(), created_at:new Date().toISOString(), image_url:`/images/${id}.jpg`, image_storage:images.driver, gps:gpsResult(input,samples), metadata, provenance, streetview, ai:{status:'pending',result:'unknown',reason:'未検証・解析待ち'} };
+        const post = { id, latitude:input.latitude, longitude:input.longitude, description:input.description.trim(), created_at:new Date().toISOString(), image_url:`/images/${id}.jpg`, image_storage:images.driver, gps:gpsResult(input,gpsSamples), metadata, provenance, streetview, ai:{status:'pending',result:'unknown',reason:'未検証・解析待ち'} };
         if (input.hazard_consent === true) post.hazard = pendingHazard();
-        try { await store.create(post,{token_hash:hash(token).toString('hex'),gps_samples:samples,ai_consent:input.ai_consent===true}); }
+        try { await store.create(post,{token_hash:hash(token).toString('hex'),gps_samples:gpsSamples,ai_consent:input.ai_consent===true}); }
         catch (e) {
           await images.delete(id).catch(()=>console.error('投稿失敗後の写真の削除に失敗しました。'));
           await Promise.all(streetviewVariants(streetview).map(v=>images.delete(id,v))).catch(()=>console.error('投稿失敗後のストリートビュー画像の削除に失敗しました。'));
           throw e;
         }
-        json(res,201,{ post, management_token:token });
+        json(res,201,{ post:publicPost(post), management_token:token });
         // Serverless hosts stop background work after the response, so a trigger calls runAnalysis (AI comparison and hazard) instead.
         if (!deferAnalysis) void runAnalysis(id).catch(()=>console.error('AI結果の保存に失敗しました。'));
         return;
@@ -193,8 +204,8 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         if (!row) throw fail(404,'投稿が見つかりません。');
         const post = row.post;
         if (req.method === 'GET') {
-          const history = (await store.list()).filter(p=>distance(post,p)<=100).sort((a,b)=>b.created_at.localeCompare(a.created_at));
-          return json(res,200,{ post, history, priority:priority(history).map(p=>p.id) });
+          const history = (await store.list()).filter(p=>distance(post,p)<=100).sort(comparePhotoFreshness);
+          return json(res,200,{ post:publicPost(post), history:history.map(publicPost), priority:priority(history).map(p=>p.id) });
         }
         if (!['PATCH','DELETE'].includes(req.method)) throw fail(405,'対応していない操作です。');
         const token = String(req.headers.authorization || '').replace(/^Bearer /,'');
@@ -217,7 +228,7 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         // Serverless hosts stop background work after the response, so wait for the result there.
         const hazardJob = queueHazard(updated, () => imageStoreFor(updated).read(updated.id));
         if (deferAnalysis) await hazardJob;
-        return json(res,200,updated);
+        return json(res,200,publicPost(updated));
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') throw fail(405,'対応していない操作です。');
       const image = url.pathname.match(/^\/images\/([a-f0-9-]{36})(?:\.(streetview(?:-(?:0|90|180|270))?))?\.jpg$/);
@@ -230,13 +241,19 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         catch(error){if(error.code==='ENOENT'||error.code===404)throw fail(404,'写真が見つかりません。');throw error;}
         res.writeHead(200,{'Content-Type':'image/jpeg'});res.end(req.method==='HEAD'?undefined:content);return;
       }
-      const staticFiles = { '/':'public/index.html', '/app.js':'public/app.js', '/lifecycle.js':'public/lifecycle.js', '/incidents.js':'public/incidents.js', '/verification-summary.js':'public/verification-summary.js', '/style.css':'public/style.css', '/vendor/leaflet.js':'node_modules/leaflet/dist/leaflet.js', '/vendor/leaflet.css':'node_modules/leaflet/dist/leaflet.css' };
+      const staticFiles = { '/':'public/index.html', '/app.js':'public/app.js', '/photo-evidence.js':'public/photo-evidence.js', '/lifecycle.js':'public/lifecycle.js', '/incidents.js':'public/incidents.js', '/verification-summary.js':'public/verification-summary.js', '/style.css':'public/style.css', '/vendor/leaflet.js':'node_modules/leaflet/dist/leaflet.js', '/vendor/leaflet.css':'node_modules/leaflet/dist/leaflet.css' };
       const file = staticFiles[url.pathname] ? path.join(root,staticFiles[url.pathname]) : null;
       if (!file) throw fail(404,'見つかりません。');
       const content = await readFile(file).catch(()=>{throw fail(404,'見つかりません。');});
       const types={'.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.jpg':'image/jpeg'};
       res.writeHead(200,{'Content-Type':types[path.extname(file)]}); res.end(req.method==='HEAD'?undefined:content);
-    } catch (e) { if (!res.headersSent) json(res,e.status || 500,{error:e.status?e.message:'サーバー処理に失敗しました。'}); else res.end(); }
+    } catch (e) {
+      // ボディ読取を途中で打ち切った場合に接続再利用で壊れないよう明示的に閉じる
+      if (!res.headersSent) {
+        if (e.status === 413) res.setHeader('Connection', 'close');
+        json(res,e.status || 500,{error:e.status?e.message:'サーバー処理に失敗しました。'});
+      } else res.end();
+    }
   };
   return {server:http.createServer(handler),handler,db:store.db,store,images,runAnalysis};
 }
