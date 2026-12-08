@@ -15,6 +15,20 @@ import { fetchStreetView, streetviewVariants, HEADINGS } from './streetview.js';
 import { createPostStore } from './post-store.js';
 import { createImageStore, localImageStore } from './image-store.js';
 
+export function parseAllowedOrigins(env = process.env, headers = {}) {
+  // カンマや空白区切りで複数オリジンを受け付け、末尾スラッシュを取り除いて正規化する
+  const normalize = value => String(value || '').trim().replace(/\/+$/, '');
+  const list = [env.APP_ORIGIN, env.APP_ALLOWED_ORIGINS]
+    .flatMap(raw => String(raw || '').split(/[\s,]+/))
+    .map(normalize)
+    .filter(Boolean);
+  if (list.length) return new Set(list);
+  // 未設定時はリバースプロキシのヘッダーも含めて同一オリジンを組み立てる
+  const host = String(headers['x-forwarded-host'] || headers.host || '').split(',')[0].trim();
+  const proto = String(headers['x-forwarded-proto'] || '').split(',')[0].trim() || 'http';
+  return host ? new Set([`${proto}://${host}`]) : new Set();
+}
+
 const root = fileURLToPath(new URL('../', import.meta.url));
 export async function createApp(directory = path.join(root, 'data'), injectedStore, injectedImages, fetchView = fetchStreetView, { deferAnalysis = false, clock = Date.now } = {}) {
   const store = injectedStore || await createPostStore(directory);
@@ -105,8 +119,9 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
     try {
       const url = new URL(req.url, 'http://localhost');
       if (!['GET','HEAD'].includes(req.method)) {
-        const allowed = process.env.APP_ORIGIN || `http://${req.headers.host}`;
-        if (req.headers.origin && req.headers.origin !== allowed) throw fail(403,'送信元が許可されていません。');
+        const allowed = parseAllowedOrigins(process.env, req.headers);
+        const origin = String(req.headers.origin || '').replace(/\/+$/, '');
+        if (origin && !allowed.has(origin)) throw fail(403,'送信元が許可されていません。');
         if (!String(req.headers['content-type']).startsWith('application/json')) throw fail(415,'JSONを送信してください。');
       }
       if (url.pathname === '/api/posts' && req.method === 'GET') return json(res,200,(await store.list()).sort(comparePhotoFreshness).map(publicPost));

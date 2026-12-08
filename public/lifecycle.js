@@ -13,5 +13,6 @@ export function postLifecycle(post, now = Date.now()) {
 
 export function lifecycleLabel(post,now=Date.now()) {
  if(post.report_kind==='resolution') return '解消の確認報告（投稿者の報告）';
- return {active:'期限内の報告',expired:'期限切れ・現在の状況は未確認',resolved:'解消の確認報告あり'}[postLifecycle(post,now).status];
+ // 地図の「現在の投稿」に表示中か、期間経過・解消済みかをわかりやすく表す
+ return {active:'現在の投稿に表示中',expired:'期限切れ・現在の状況は未確認',resolved:'解消の確認報告あり'}[postLifecycle(post,now).status];
 }
