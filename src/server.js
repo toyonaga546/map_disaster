@@ -16,7 +16,7 @@ import { createPostStore } from './post-store.js';
 import { createImageStore, localImageStore } from './image-store.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-export async function createApp(directory = path.join(root, 'data'), injectedStore, injectedImages, fetchView = fetchStreetView, { deferAnalysis = false } = {}) {
+export async function createApp(directory = path.join(root, 'data'), injectedStore, injectedImages, fetchView = fetchStreetView, { deferAnalysis = false, clock = Date.now } = {}) {
   const store = injectedStore || await createPostStore(directory);
   let images;
   const hash = token => createHash('sha256').update(token).digest();
@@ -36,17 +36,28 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
   };
   // Idempotent: only a post still waiting for analysis is processed.
   async function runAnalysis(id) {
-    const row = await store.get(id);
-    if (!row) return null;
-    // The photo is read back from storage so this can run in a separate process; request_id keeps a redelivered trigger from overwriting newer results.
-    const [ai] = await Promise.all([
-      row.post.ai?.status === 'pending'
-        ? analyzePost({ store, imageStoreFor, post: row.post, consent: row.private?.ai_consent === true }).then(async result => { await store.patch(id,{ai:result}); return result; })
-        : null,
-      queueHazard(row.post, () => imageStoreFor(row.post).read(row.post.id))
-    ]);
-    return ai;
+    const lease = {id:randomUUID(),until:clock()+120000};
+    const post = await store.patch(id,{analysis_lease:lease}, current =>
+      (current.ai?.status === 'pending' || current.hazard?.status === 'pending') &&
+      (!current.analysis_lease || current.analysis_lease.until <= clock()));
+    if (!post) return null;
+    try {
+      const row = await store.get(id);
+      if (!row) return null;
+      const [ai] = await Promise.all([
+        row.post.ai?.status === 'pending'
+          ? analyzePost({store,imageStoreFor,post:row.post,consent:row.private?.ai_consent === true}).then(async result => {
+            await store.patch(id,{ai:result}, current => current.analysis_lease?.id === lease.id && current.ai?.status === 'pending');
+            return result;
+          }) : null,
+        queueHazard(row.post, () => imageStoreFor(row.post).read(id))
+      ]);
+      return ai;
+    } finally {
+      await store.patch(id,{analysis_lease:null}, current => current.analysis_lease?.id === lease.id);
+    }
   }
+
   const json = (res, status, value) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); };
   const publicPost = post => ({...post,photo_location:assessPhotoLocation(post)});
   function queueHazard(post, loadPhoto) {
@@ -60,6 +71,19 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
   const pendingHazard = () => process.env.OPENAI_API_KEY
     ? { status:'pending', request_id:randomUUID(), started_at:new Date().toISOString() }
     : unavailableHazard;
+  async function limitRequest(action, subject, count, windowMs) {
+    const key = hash(action + ':' + subject).toString('hex');
+    const result = await store.consumeRateLimit(key,count,windowMs,clock());
+    if (!result.allowed) {
+      throw Object.assign(new Error('送信が続いています。' + result.retry_after + '秒後に再試行してください。'),
+        {status:429,retryAfter:result.retry_after});
+    }
+  }
+  function requestSubject(req) {
+    const client = req.headers['x-client-id'];
+    if (typeof client === 'string' && /^[a-f0-9]{64}$/.test(client)) return {id:'browser:' + client,browser:true};
+    return {id:'network:' + (req.ip || req.socket?.remoteAddress || 'unknown'),browser:false};
+  }
   const fail = (status, message) => Object.assign(new Error(message), { status });
   async function body(req) {
     const chunks = []; let size = 0;
@@ -95,6 +119,7 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         const clockBase = Number.isFinite(input.client_now) ? input.client_now : now;
         const gpsSamples = samples.filter(s => Math.abs(clockBase - s.recorded_at) <= 120000);
         if (typeof input.image !== 'string' || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(input.image)) throw fail(400,'JPEG・PNG・WebP写真を選択してください。');
+
         const raw = Buffer.from(input.image.split(',')[1], 'base64');
         // Base64化してもCloud Functionsの上限内に収まるよう写真本体は6MB以下にする
         if (!raw.length || raw.length > 6_000_000) throw fail(413,'写真は6MB以下にしてください。');
@@ -180,6 +205,9 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         const row = await store.get(locationMatch[1]);
         if (!row) throw fail(404, '投稿が見つかりません。');
         const input = await body(req);
+        const subject = requestSubject(req);
+        await limitRequest('location-network',req.ip || req.socket?.remoteAddress || 'unknown',2000,60000);
+        if (subject.browser) await limitRequest('location',subject.id,40,60000);
         return json(res, 200, voterLocationResult(row.post, input?.samples));
       }
       const voteMatch = url.pathname.match(/^\/api\/posts\/([a-f0-9-]{36})\/vote$/);
@@ -194,7 +222,9 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         if (!row) throw fail(404, '投稿が見つかりません。');
         const location = voterLocationResult(row.post, input.samples);
         if (location.status !== 'verified') throw fail(403, location.reason);
-        const totals = await store.vote(id, hash(id + ':' + input.voter).toString('hex'), input.choice, true);
+        await limitRequest('vote-network',req.ip || req.socket?.remoteAddress || 'unknown',300,60000);
+        await limitRequest('vote','browser:' + input.voter,5,60000);
+        const totals = await store.vote(id, hash(id + ':' + input.voter).toString('hex'), input.choice, true, new Date(clock()).toISOString());
         if (!totals) throw fail(404, '投稿が見つかりません。');
         return json(res, 200, totals);
       }
@@ -221,6 +251,7 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         }
         const input = await body(req);
         if (typeof input.description !== 'string' || !input.description.trim() || input.description.length>2000) throw fail(400,'説明文は1〜2000文字です。');
+        await limitRequest('edit-analysis',post.id,5,60000);
         const changes = {description:input.description.trim(),updated_at:new Date().toISOString()};
         if (post.hazard) changes.hazard = pendingHazard();
         const updated=await store.patch(post.id,changes);
@@ -241,7 +272,7 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
         catch(error){if(error.code==='ENOENT'||error.code===404)throw fail(404,'写真が見つかりません。');throw error;}
         res.writeHead(200,{'Content-Type':'image/jpeg'});res.end(req.method==='HEAD'?undefined:content);return;
       }
-      const staticFiles = { '/':'public/index.html', '/app.js':'public/app.js', '/photo-evidence.js':'public/photo-evidence.js', '/lifecycle.js':'public/lifecycle.js', '/incidents.js':'public/incidents.js', '/verification-summary.js':'public/verification-summary.js', '/style.css':'public/style.css', '/vendor/leaflet.js':'node_modules/leaflet/dist/leaflet.js', '/vendor/leaflet.css':'node_modules/leaflet/dist/leaflet.css' };
+      const staticFiles = { '/':'public/index.html', '/app.js':'public/app.js', '/photo-evidence.js':'public/photo-evidence.js', '/lifecycle.js':'public/lifecycle.js', '/incidents.js':'public/incidents.js', '/verification-summary.js':'public/verification-summary.js', '/vote-policy.js':'public/vote-policy.js', '/style.css':'public/style.css', '/vendor/leaflet.js':'node_modules/leaflet/dist/leaflet.js', '/vendor/leaflet.css':'node_modules/leaflet/dist/leaflet.css' };
       const file = staticFiles[url.pathname] ? path.join(root,staticFiles[url.pathname]) : null;
       if (!file) throw fail(404,'見つかりません。');
       const content = await readFile(file).catch(()=>{throw fail(404,'見つかりません。');});
@@ -251,6 +282,7 @@ export async function createApp(directory = path.join(root, 'data'), injectedSto
       // ボディ読取を途中で打ち切った場合に接続再利用で壊れないよう明示的に閉じる
       if (!res.headersSent) {
         if (e.status === 413) res.setHeader('Connection', 'close');
+        if (e.retryAfter) res.setHeader('Retry-After',String(e.retryAfter));
         json(res,e.status || 500,{error:e.status?e.message:'サーバー処理に失敗しました。'});
       } else res.end();
     }

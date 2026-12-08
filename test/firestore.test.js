@@ -115,3 +115,22 @@ test('過去の自己申告票から位置確認済み票へ切り替え、再�
   assert.deepEqual(await store.vote('located','voter','false',true),
     {genuine:1,false:1,verified_genuine:1,verified_false:1});
 });
+
+test('Firestoreでも日時付き回答の更新と共有回数制限をトランザクションで処理する',async()=>{
+  const db=memoryFirestore(),store=firestoreStore(db);
+  const now=Date.parse('2026-12-08T12:00:00Z');
+  await store.create({id:'dated'},{token_hash:'secret'});
+  await store.vote('dated','legacy','false');
+  await store.vote('dated','new','genuine',true,new Date(now).toISOString());
+  await store.vote('dated','new','false',true,new Date(now+1000).toISOString());
+  const totals=(await store.get('dated')).post.photo_votes;
+  assert.equal(totals.genuine,0);
+  assert.equal(totals.false,2);
+  assert.equal(totals.activity.length,1);
+  assert.equal(totals.activity[0].false,1);
+  assert.equal(totals.activity[0].at,new Date(now+1000).toISOString());
+  assert.ok(!JSON.stringify(totals).includes('legacy'));
+  const decisions=await Promise.all(Array.from({length:8},()=>store.consumeRateLimit('rate',5,60000,now)));
+  assert.equal(decisions.filter(result=>result.allowed).length,5);
+  assert.equal((await store.consumeRateLimit('rate',5,60000,now+60000)).allowed,true);
+});
