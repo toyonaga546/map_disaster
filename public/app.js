@@ -575,6 +575,21 @@ function panToPost(p){
   map.setView(map.unproject(map.project(target,zoom).add([covered/2,0]),zoom),zoom);
 }
 $('detail').addEventListener('close', stopVoteLocation);
+// 左の投稿一覧パネルは折りたためる（状態は端末に記憶する）
+const FEED_KEY='disaster-map-feed-collapsed';
+function setFeedCollapsed(collapsed,save=true){
+  document.querySelector('main').classList.toggle('feed-collapsed',collapsed);
+  const button=$('toggle-feed');
+  button.textContent=collapsed?'›':'‹';
+  button.setAttribute('aria-expanded',String(!collapsed));
+  const label=collapsed?'投稿一覧を開く':'投稿一覧を折りたたむ';
+  button.setAttribute('aria-label',label);button.title=label;
+  if(save){try{localStorage.setItem(FEED_KEY,collapsed?'1':'0');}catch{/* 記憶できなくても切り替える */}}
+  // 幅が変わるので、アニメーション後に地図の表示サイズを更新する
+  setTimeout(()=>map.invalidateSize({pan:false}),250);
+}
+try{if(localStorage.getItem(FEED_KEY)==='1')setFeedCollapsed(true,false);}catch{/* 保存できない環境では展開したまま */}
+$('toggle-feed').onclick=()=>setFeedCollapsed(!document.querySelector('main').classList.contains('feed-collapsed'));
 $('detail-content').onclick = event => {
   const focusMap = event.target.closest('[data-focus-map]');
   if (focusMap && activeDetailPost) {
