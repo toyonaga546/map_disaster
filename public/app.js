@@ -509,7 +509,7 @@ $('retry-gps').onclick=()=>{startGPS();};
 function cleanupCompose(){composing=false;picking=false;stopGPS();$('return-compose').hidden=true;if(pickingPin){map.removeLayer(pickingPin);pickingPin=null;}}
 $('compose').addEventListener('close',()=>{if(!picking)cleanupCompose();});
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$(b.dataset.close).close());
-$('pick-location').onclick=()=>{picking=true;$('compose').close();$('return-compose').hidden=false;toast('地図をクリックして投稿場所を選んでください。');};
+$('pick-location').onclick=()=>{picking=true;$('compose').close();$('return-compose').hidden=false;scrollMapIntoView();toast('地図をタップして投稿場所を選んでください。');};
 map.on('click',e=>{if(picking){manualPoint=true;setPoint(e.latlng.lat,e.latlng.lng);}});
 [$('latitude'),$('longitude')].forEach(input=>input.oninput=()=>manualPoint=true);
 $('return-compose').onclick=()=>{picking=false;$('return-compose').hidden=true;$('compose').showModal();};
@@ -568,9 +568,16 @@ async function showDetail(id){
   }catch(e){toast(e.message);}
 }
 // 右側の詳細パネルに隠れない位置（残りの地図領域の中央）へ投稿のピンを移動する
+const isMobileLayout=()=>typeof matchMedia==='function'&&matchMedia('(max-width:800px)').matches;
+// スマホでは地図が画面外にあることがあるので、見える位置までスクロールする
+function scrollMapIntoView(){
+  if(!isMobileLayout())return;
+  const reduce=typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion:reduce)').matches;
+  document.querySelector('.map-area').scrollIntoView({behavior:reduce?'auto':'smooth',block:'start'});
+}
 function panToPost(p){
   const zoom=16, target=[p.latitude,p.longitude];
-  const covered=typeof matchMedia==='function'&&matchMedia('(max-width:800px)').matches?0:($('detail').offsetWidth||0);
+  const covered=isMobileLayout()?0:($('detail').offsetWidth||0);
   if(!covered){map.setView(target,zoom);return;}
   map.setView(map.unproject(map.project(target,zoom).add([covered/2,0]),zoom),zoom);
 }
@@ -594,6 +601,11 @@ $('detail-content').onclick = event => {
   const focusMap = event.target.closest('[data-focus-map]');
   if (focusMap && activeDetailPost) {
     mapMovedByUser = true;
+    // スマホでは詳細パネルが全画面で地図を隠すため、閉じて地図を見せる（ピンをタップすれば詳細に戻れる）
+    if (isMobileLayout()) {
+      $('detail').close();
+      scrollMapIntoView();
+    }
     panToPost(activeDetailPost);
     return;
   }
