@@ -1,4 +1,5 @@
 import { postLifecycle } from './lifecycle.js';
+import { recentVotes, MIN_RECENT_VOTES, hasSituationDisagreement } from './vote-policy.js';
 import { verificationSummary, aiInvolvementSuspected } from './verification-summary.js';
 import { groupIncidents, incidentTimeline, distanceMeters, selectIncidentGroups, groupMapTarget } from './incidents.js';
 import { assessPhotoLocation, photoTimeLabel } from './photo-evidence.js';
@@ -10,7 +11,25 @@ let posts=[], composing=false, picking=false, watch=null, gpsTimer=null, gpsStal
 let manualPoint=false;
 let activeDetailPost=null;
 function toast(message) { $('toast').textContent=message; $('toast').hidden=false; clearTimeout(toast.timer); toast.timer=setTimeout(()=>$('toast').hidden=true,5500); }
-async function api(url, options={}) { const response=await fetch(url,options); const value=await response.json(); if(!response.ok) throw new Error(value.error || '通信に失敗しました。'); return value; }
+let browserClientId;
+function clientIdentifier() {
+  if (browserClientId) return browserClientId;
+  try { browserClientId = localStorage.getItem('disaster-map-voter'); } catch {}
+  if (!/^[a-f0-9]{64}$/.test(browserClientId || '')) {
+    browserClientId = Array.from(crypto.getRandomValues(new Uint8Array(32)),byte => byte.toString(16).padStart(2,'0')).join('');
+    try { localStorage.setItem('disaster-map-voter',browserClientId); } catch {}
+  }
+  return browserClientId;
+}
+async function api(url, options={}) {
+  const headers = new Headers(options.headers);
+  if (options.method && options.method !== 'GET') headers.set('X-Client-Id',clientIdentifier());
+  const response = await fetch(url,{...options,headers});
+  const value = await response.json();
+  if (!response.ok) throw Object.assign(new Error(value.error || '通信に失敗しました。'),{status:response.status});
+  return value;
+}
+
 const map=L.map('map',{zoomControl:false}).setView([35.6812,139.7671],14);
 L.control.zoom({position:'topright'}).addTo(map);
 const tiles=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}).addTo(map);
@@ -42,24 +61,37 @@ function hazardDisplay(post) {
   return { symbol:'？', level:'unknown', label, reason:hazard?.reason };
 }
 
-function reachesVoteThreshold(count, total) {
-  return total > 0 && count * 4 >= total;
+function photoVoteSummary(votes = {}) {
+  const recent = recentVotes(votes);
+  const {genuine,false:fake,total} = recent;
+  const percent = count => total ? (100 * count / total).toLocaleString('ja-JP',{maximumFractionDigits:1}) : '0';
+  const results = total ? '<div class="vote-results"><div><span>現在の状況と合う</span><strong>' +
+    percent(genuine) + '<small>％</small></strong><span>' + genuine + '票</span></div>' +
+    '<div><span>現在の状況と異なる</span><strong>' + percent(fake) + '<small>％</small></strong><span>' + fake + '票</span></div></div>' :
+    '<p class="vote-empty">直近24時間の回答はまだありません。</p>';
+  const history = (votes.activity || []).filter(entry => Date.parse(entry.at) <= Date.now()-24*3600000);
+  return results + '<p class="vote-total">直近24時間 · 合計 ' + total + '票 · 位置確認済み ' +
+    (recent.verified_genuine+recent.verified_false) + '票' +
+    (recent.latest_at ? '<br>最新の回答 ' + date(recent.latest_at) : '') + '</p>' +
+    (total > 0 && total < MIN_RECENT_VOTES ? '<p class="vote-reference">回答が少ないため参考情報です。5票以上で地図の注意表示に反映します。</p>' : '') +
+    (history.length || recent.undated ? '<details class="vote-guidance"><summary>過去の回答を見る</summary><p>24時間より前の回答 ' + recent.historical +
+      '票 · 回答日時不明の過去票 ' + recent.undated + '票。現在の集計には含めていません。</p>' +
+      history.slice(0,20).map(entry => '<p>' + date(entry.at) + ' · 合う ' + entry.genuine + '票／異なる ' + entry.false + '票</p>').join('') +
+      '<p>各ブラウザの最新回答を表示しています。再回答すると内容と日時が更新されます。過去の明細は新しい順に最大20件表示します。</p></details>' : '');
 }
 
-function photoVoteSummary(votes = {}) {
-  const genuine = votes.genuine || 0;
-  const fake = votes.false || 0;
-  const total = genuine + fake;
-  if (!total) return '<p class="vote-empty">投票はまだありません。最初の現地情報を共有できます。</p>';
-  const percent = count => (100 * count / total).toLocaleString('ja-JP', {maximumFractionDigits:1});
-  const verified = (votes.verified_genuine || 0) + (votes.verified_false || 0);
-  return '<div class="vote-results"><div><span>現地の状況と合う</span><strong>' +
-    percent(genuine) + '<small>％</small></strong><span>' + genuine + '票</span></div>' +
-    '<div><span>現地の状況と異なる</span><strong>' + percent(fake) +
-    '<small>％</small></strong><span>' + fake + '票</span></div></div>' +
-    '<p class="vote-total">合計 ' + total + '票 · 位置確認済み ' + verified + '票' +
-    (total > verified ? ' · 以前の自己申告 ' + (total-verified) + '票' : '') + '</p>';
+function refreshVisibleVoteSummary() {
+  if (!activeDetailPost || !$('detail').open) return;
+  const latest = posts.find(post => post.id === activeDetail);
+  if (latest) activeDetailPost.photo_votes = latest.photo_votes;
+  const summary = $('photo-vote-summary');
+  if (!summary) return;
+  const historyOpen = summary.querySelector('details')?.open;
+  summary.innerHTML = photoVoteSummary(activeDetailPost.photo_votes);
+  if (historyOpen && summary.querySelector('details')) summary.querySelector('details').open = true;
+  $('verification-summary').innerHTML = verificationSummaryHTML(activeDetailPost);
 }
+
 
 function verificationSummaryHTML(post) {
   const result = verificationSummary(post);
@@ -94,7 +126,7 @@ async function submitPhotoVote(choice, panel, id) {
     button.ariaPressed = String(button.dataset.photoVote === choice);
   });
   panel.querySelector('#vote-pending-state').textContent =
-    (choice === 'genuine' ? '「現地の状況と合う」' : '「現地の状況と異なる」') + 'の投票を仮受付しました。位置確認後に確定します。';
+    (choice === 'genuine' ? '「現在の状況と合う」' : '「現在の状況と異なる」') + 'の投票を仮受付しました。位置確認後に確定します。';
   if (job.status === 'verified') await commitPhotoVote(choice, panel, id);
 }
 
@@ -114,10 +146,18 @@ function stopVoteLocation() {
   navigator.geolocation?.clearWatch(voteLocation.watch);
   clearTimeout(voteLocation.timer);
   clearTimeout(voteLocation.expiry);
+  clearTimeout(voteLocation.checkTimer);
   voteLocation = null;
 }
 
 async function updateVoteLocation(job) {
+  const delay = job.lastCheck === undefined ? 0 : Math.max(0,job.lastCheck + 2000 - Date.now());
+  if (delay) {
+    clearTimeout(job.checkTimer);
+    job.checkTimer = setTimeout(() => { if (voteLocation === job) void updateVoteLocation(job); },delay);
+    return;
+  }
+  job.lastCheck = Date.now();
   const revision = ++job.revision;
   setVoteLocationState(job, 'checking', '投稿地点との距離を確認しています。');
   try {
@@ -158,6 +198,7 @@ function startVoteLocation(panel, id) {
     if (sample.recorded_at < job.started - 1000 || sample.recorded_at > now + 5000 ||
         now - sample.recorded_at >= 30000 ||
         (job.samples.length && sample.recorded_at <= job.samples.at(-1).recorded_at)) return;
+    job.revision++;
     job.samples.push(sample);
     // 配列内の最新測位との差も30秒以内に保ち、サーバー側の31秒上限と整合させる
     job.samples = job.samples
@@ -199,10 +240,10 @@ function photoVoteSection(post) {
   return '<section id="photo-vote" class="vote-panel" aria-labelledby="vote-heading">' +
     '<h2 id="vote-heading">現地の人の判断</h2>' +
     '<div id="photo-vote-summary" aria-live="polite">' + photoVoteSummary(post.photo_votes) + '</div>' +
-    '<p class="vote-question">写真は、現地の状況と合っていますか？</p>' +
-    '<p class="vote-hint">選ぶと位置確認が始まります。500m以内と確認できたら投票を確定します。</p>' +
-    '<div class="vote-actions"><button type="button" class="vote-choice vote-agree" data-photo-vote="genuine" aria-pressed="false">現地の状況と合う</button>' +
-    '<button type="button" class="vote-choice vote-disagree" data-photo-vote="false" aria-pressed="false">現地の状況と異なる</button></div>' +
+    '<p class="vote-question">写真は、現在の現地の状況と合っていますか？</p>' +
+    '<p class="vote-hint">撮影日時と現在の状況を見比べて回答してください。500m以内と確認できたら確定します。現在の状況を共有するための投票です。</p>' +
+    '<div class="vote-actions"><button type="button" class="vote-choice vote-agree" data-photo-vote="genuine" aria-pressed="false">現在の状況と合う</button>' +
+    '<button type="button" class="vote-choice vote-disagree" data-photo-vote="false" aria-pressed="false">現在の状況と異なる</button></div>' +
     '<div class="vote-feedback"><p id="vote-pending-state" role="status">どちらかを選んで投票できます。</p>' +
     '<p id="vote-location-state" role="status">位置確認は投票を選ぶと開始します。</p></div>' +
     '<details class="vote-guidance"><summary>位置確認と投票について</summary><p>確認中の票は仮受付です。位置を確認できない場合や、確定前にこの画面を閉じた場合は取り消されます。もう一度投票を選ぶと再確認できます。</p>' +
@@ -245,7 +286,7 @@ async function commitPhotoVote(choice, panel, id) {
     panel.querySelector('#vote-pending-state').textContent = '投票を確定しました。';
     toast('投票を保存しました。');
   } catch (error) {
-    panel.querySelector('#vote-pending-state').textContent = '投票を確定できませんでした。再度投票してください。';
+    panel.querySelector('#vote-pending-state').textContent = '投票を確定できませんでした。' + (error.message || '再度投票してください。');
     toast(error.message || '投票を保存できませんでした。');
   } finally {
     job.submitting = false;
@@ -423,11 +464,10 @@ function renderFeed() {
     if (!representative) continue;
     const { symbol, level, label } = hazardDisplay(representative);
     const flagged = members.some(post => {
-      const votes = post.photo_votes || {};
-      return reachesVoteThreshold(votes.false || 0, (votes.genuine || 0) + (votes.false || 0));
+      return hasSituationDisagreement(post.photo_votes);
     });
     const baseLabel = archive ? label + '（履歴）' : label;
-    const markerLabel = flagged ? baseLabel + ' · 「状況と異なる」票が25％以上' : baseLabel;
+    const markerLabel = flagged ? baseLabel + ' · 現在の状況との相違報告あり（直近24時間・5票以上）' : baseLabel;
     const icon = L.divIcon({
       className: 'hazard-marker hazard-' + level + (flagged ? ' hazard-marker-flagged' : ''),
       html: '<span aria-hidden="true">' + symbol + '</span>',
@@ -446,11 +486,11 @@ function renderFeed() {
     }
   }
 }
-async function refresh() {posts=await api('/api/posts');renderFeed();}
+async function refresh() {posts=await api('/api/posts');renderFeed();refreshVisibleVoteSummary();}
 $('refresh').onclick=()=>refresh().then(()=>toast('最新の投稿を取得しました。')).catch(e=>toast(e.message));
 $('search').oninput=renderFeed;
 $('post-view').onchange=renderFeed;
-setInterval(renderFeed, 30000);
+setInterval(() => { renderFeed(); refreshVisibleVoteSummary(); }, 30000);
 $('feed').onclick = event => {
   const card = event.target.closest('[data-post]');
   if (!card) return;

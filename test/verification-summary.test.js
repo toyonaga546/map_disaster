@@ -7,7 +7,7 @@ import {verificationSummary, aiInvolvementSuspected} from '../public/verificatio
 test('生成記録や不一致を場所の一致より優先し、複数の理由を表示する', () => {
   const result=verificationSummary({
     provenance:{status:'ai_generated'},gps:{status:'consistent'},
-    ai:{status:'complete',result:'consistent'},photo_votes:{genuine:2,false:6}
+    ai:{status:'complete',result:'consistent'},photo_votes:{genuine:2,false:6,activity:[{at:new Date().toISOString(),genuine:2,false:6}]}
   });
   assert.equal(result.tone,'attention');
   assert.match(result.notes[0],/AIで作られた記録/);
@@ -18,9 +18,9 @@ test('生成記録や不一致を場所の一致より優先し、複数の理�
   assert.ok(mismatch.notes.some(note=>note.includes('一致しない')));
 });
 test('25％の境界、投票なし、未確認、処理中と失敗を区別する', () => {
-  assert.equal(verificationSummary({photo_votes:{genuine:3,false:1}}).title,'現地での判断が分かれています');
-  assert.equal(verificationSummary({photo_votes:{genuine:1,false:3}}).title,'現地での判断が分かれています');
-  assert.equal(verificationSummary({photo_votes:{genuine:0,false:1}}).title,'現地から「状況と異なる」との声があります');
+  assert.equal(verificationSummary({photo_votes:{genuine:3,false:1}}).tone,'neutral');
+  assert.equal(verificationSummary({photo_votes:{genuine:1,false:3}}).tone,'neutral');
+  assert.equal(verificationSummary({photo_votes:{genuine:0,false:1}}).tone,'neutral');
   assert.equal(verificationSummary({photo_votes:{genuine:4,false:1}}).tone,'neutral');
   assert.equal(verificationSummary({}).title,'判断材料がまだ十分ではありません');
   assert.equal(verificationSummary({ai:{status:'pending'}}).title,'画像と投稿場所を確認しています');
@@ -90,7 +90,7 @@ test('AI生成・AI編集の記録とSynthID検出の報告だけをAI関与の�
 test('AI関与が疑われる投稿は、AI推定の危険度にかかわらず判断困難として表示する', async () => {
   const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
   const start=source.indexOf('const hazardTypes');
-  const end=source.indexOf('function reachesVoteThreshold',start);
+  const end=source.indexOf('function photoVoteSummary',start);
   const context={aiInvolvementSuspected};
   vm.createContext(context);
   const hazardDisplay=vm.runInContext(source.slice(start,end)+';hazardDisplay',context);

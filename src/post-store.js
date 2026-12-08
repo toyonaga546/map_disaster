@@ -15,6 +15,27 @@ function tallyVote(totals, previous, choice, verified = false, previousVerified 
   return next;
 }
 
+function voteActivity(ballots) {
+  const buckets = new Map();
+  for (const ballot of ballots) {
+    if (!ballot.answered_at) continue;
+    const at = ballot.answered_at;
+    const entry = buckets.get(at) || {at,genuine:0,false:0,verified_genuine:0,verified_false:0};
+    entry[ballot.choice]++;
+    if (ballot.location_verified) entry['verified_' + ballot.choice]++;
+    buckets.set(at,entry);
+  }
+  return [...buckets.values()].sort((a,b) => b.at.localeCompare(a.at));
+}
+
+function rateDecision(times, limit, windowMs, now) {
+  const active = times.filter(time => time > now-windowMs);
+  if (active.length >= limit) {
+    return {allowed:false,retry_after:Math.max(1,Math.ceil((active[0]+windowMs-now)/1000)),times:active};
+  }
+  return {allowed:true,retry_after:0,times:[...active,now]};
+}
+
 // Keep the public API separate from private GPS records and token hashes.
 export async function createSqliteStore(directory) {
   await mkdir(directory,{recursive:true,mode:0o700});
@@ -26,6 +47,10 @@ export async function createSqliteStore(directory) {
   if (!db.prepare('PRAGMA table_info(photo_votes)').all().some(column => column.name === 'location_verified')) {
     db.exec('ALTER TABLE photo_votes ADD COLUMN location_verified INTEGER NOT NULL DEFAULT 0');
   }
+  if (!db.prepare('PRAGMA table_info(photo_votes)').all().some(column => column.name === 'answered_at')) {
+    db.exec('ALTER TABLE photo_votes ADD COLUMN answered_at TEXT');
+  }
+  db.exec('CREATE TABLE IF NOT EXISTS request_limits (key TEXT PRIMARY KEY, times TEXT NOT NULL)');
   function transaction(write) {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -54,16 +79,27 @@ export async function createSqliteStore(directory) {
         return post;
       });
     },
-    async vote(id, voterHash, choice, verified = false) {
+    async vote(id, voterHash, choice, verified = false, answeredAt = null) {
       return transaction(() => {
         const row = db.prepare('SELECT payload FROM posts WHERE id=?').get(id);
         if (!row) return null;
         const post = JSON.parse(row.payload);
         const previous = db.prepare('SELECT choice,location_verified FROM photo_votes WHERE post_id=? AND voter_hash=?').get(id, voterHash);
         post.photo_votes = tallyVote(post.photo_votes, previous?.choice, choice, verified, !!previous?.location_verified);
-        db.prepare('INSERT INTO photo_votes (post_id,voter_hash,choice,location_verified) VALUES (?,?,?,?) ON CONFLICT(post_id,voter_hash) DO UPDATE SET choice=excluded.choice,location_verified=excluded.location_verified').run(id, voterHash, choice, verified ? 1 : 0);
+        db.prepare('INSERT INTO photo_votes (post_id,voter_hash,choice,location_verified,answered_at) VALUES (?,?,?,?,?) ON CONFLICT(post_id,voter_hash) DO UPDATE SET choice=excluded.choice,location_verified=excluded.location_verified,answered_at=excluded.answered_at').run(id, voterHash, choice, verified ? 1 : 0, answeredAt);
+        if (answeredAt || post.photo_votes.activity) {
+          post.photo_votes.activity = voteActivity(db.prepare('SELECT choice,location_verified,answered_at FROM photo_votes WHERE post_id=?').all(id));
+        }
         db.prepare('UPDATE posts SET payload=? WHERE id=?').run(JSON.stringify(post), id);
         return post.photo_votes;
+      });
+    },
+    async consumeRateLimit(key, limit, windowMs, now = Date.now()) {
+      return transaction(() => {
+        const row = db.prepare('SELECT times FROM request_limits WHERE key=?').get(key);
+        const result = rateDecision(row ? JSON.parse(row.times) : [],limit,windowMs,now);
+        if (result.allowed) db.prepare('INSERT INTO request_limits VALUES (?,?) ON CONFLICT(key) DO UPDATE SET times=excluded.times').run(key,JSON.stringify(result.times));
+        return {allowed:result.allowed,retry_after:result.retry_after};
       });
     },
     async delete(id) {
@@ -107,7 +143,7 @@ export function firestoreStore(db, close=async()=>{}) {
         return {...current,...fields};
       });
     },
-    async vote(id, voterHash, choice, verified = false) {
+    async vote(id, voterHash, choice, verified = false, answeredAt = null) {
       return db.runTransaction(async transaction => {
         const postRef = posts.doc(id), privateRef = privatePosts.doc(id);
         const [post, privateData] = await Promise.all([transaction.get(postRef), transaction.get(privateRef)]);
@@ -116,10 +152,26 @@ export function firestoreStore(db, close=async()=>{}) {
         const previous = ballots[voterHash];
         const previousChoice = typeof previous === 'string' ? previous : previous?.choice;
         const photo_votes = tallyVote(post.data().photo_votes, previousChoice, choice, verified, previous?.location_verified === true);
-        const ballot = verified ? {choice,location_verified:true} : choice;
-        transaction.update(privateRef, { photo_ballots: { ...ballots, [voterHash]: ballot } });
+        const ballot = answeredAt ? {choice,location_verified:verified,answered_at:answeredAt} :
+          verified ? {choice,location_verified:true} : choice;
+        const nextBallots = {...ballots,[voterHash]:ballot};
+        if (answeredAt || photo_votes.activity) photo_votes.activity = voteActivity(Object.values(nextBallots));
+        transaction.update(privateRef, { photo_ballots:nextBallots });
         transaction.update(postRef, { photo_votes });
         return photo_votes;
+      });
+    },
+    async consumeRateLimit(key, limit, windowMs, now = Date.now()) {
+      return db.runTransaction(async transaction => {
+        const ref = db.collection('requestLimits').doc(key);
+        const row = await transaction.get(ref);
+        const result = rateDecision(row.exists ? row.data().times : [],limit,windowMs,now);
+        const value = {times:result.times};
+        if (result.allowed) {
+          if (row.exists) transaction.update(ref,value);
+          else transaction.create(ref,value);
+        }
+        return {allowed:result.allowed,retry_after:result.retry_after};
       });
     },
     async delete(id) {

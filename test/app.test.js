@@ -233,14 +233,17 @@ test('位置情報を確認した真偽投票を集計し、同じブラウザ�
     assert.equal((await request(route+'/vote-location','POST',{samples:makeSamples(post.latitude+0.006)})).body.status,'away');
     assert.equal((await request(route+'/vote','PUT',{voter,choice:'genuine',samples:makeSamples(post.latitude+0.006)})).status,403);
     assert.equal((await vote('bad', 'false')).status, 400);
-    assert.deepEqual(await vote(voter, 'genuine'), { status: 200, body: { genuine: 1, false: 0, verified_genuine:1, verified_false:0 } });
-    assert.deepEqual((await vote(voter, 'genuine')).body, { genuine: 1, false: 0, verified_genuine:1, verified_false:0 });
+    const assertVotes=(actual,expected)=>{const {activity,...totals}=actual;assert.deepEqual(totals,expected);assert.ok(activity.length>0);};
+    const firstVote=await vote(voter,'genuine');
+    assert.equal(firstVote.status,200);
+    assertVotes(firstVote.body,{genuine:1,false:0,verified_genuine:1,verified_false:0});
+    assertVotes((await vote(voter, 'genuine')).body, { genuine: 1, false: 0, verified_genuine:1, verified_false:0 });
     await Promise.all([vote(voter, 'false'), vote(otherVoter, 'genuine')]);
     const detail = await request(route);
-    assert.deepEqual(detail.body.post.photo_votes, { genuine: 1, false: 1, verified_genuine:1, verified_false:1 });
+    assertVotes(detail.body.post.photo_votes, { genuine: 1, false: 1, verified_genuine:1, verified_false:1 });
     assert.ok(!JSON.stringify(detail.body).includes(voter));
     assert.ok(!JSON.stringify(detail.body).includes('recorded_at'));
-    assert.deepEqual((await request('/api/posts')).body.find(p => p.id === post.id).photo_votes, { genuine: 1, false: 1, verified_genuine:1, verified_false:1 });
+    assertVotes((await request('/api/posts')).body.find(p => p.id === post.id).photo_votes, { genuine: 1, false: 1, verified_genuine:1, verified_false:1 });
   } finally {
     await request(route, 'DELETE', null, management_token);
   }
@@ -409,5 +412,50 @@ test('詳細パネルを開くと投稿地点へ地図が移動し、「地図�
   assert.equal(moved.coords[0], 35.6812);
   assert.equal(moved.coords[1], 139.7671);
   assert.equal(moved.zoom, 16);
+});
+
+
+test('授業用の投稿は5件を超えて受け付け、投票と位置確認の連続送信には待ち時間を返す',async()=>{
+  const created=await request('/api/posts','POST',await fixture());
+  const {post,management_token}=created.body;
+  const voter='d'.repeat(64),client='e'.repeat(64),other='f'.repeat(64);
+  const route='/api/posts/'+post.id;
+  const send=async(path,value,id=client)=>{
+    const response=await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json','X-Client-Id':id},body:JSON.stringify(value)});
+    return {status:response.status,retry:response.headers.get('retry-after'),body:await response.json()};
+  };
+  const posted=[];
+  try{
+    const makeSamples=()=>[0,4000,8000].map(offset=>({latitude:post.latitude,longitude:post.longitude,accuracy:10,recorded_at:Date.now()-8000+offset}));
+    for(let i=0;i<5;i++){
+      const result=await request(route+'/vote','PUT',{voter,choice:i%2?'false':'genuine',samples:makeSamples()});
+      assert.equal(result.status,200);
+      assert.equal(result.body.genuine+result.body.false,1);
+      assert.ok(Number.isFinite(Date.parse(result.body.activity[0].at)));
+    }
+    assert.equal((await request(route+'/vote','PUT',{voter,choice:'false',samples:makeSamples()})).status,429);
+    const totals=(await request(route)).body.post.photo_votes;
+    assert.equal(totals.genuine,1);
+    assert.equal(totals.false,0);
+    for(let i=0;i<5;i++){
+      const result=await send('/api/posts',await fixture());
+      assert.equal(result.status,201);
+      posted.push(result.body);
+    }
+    const sixth=await send('/api/posts',await fixture());
+    assert.equal(sixth.status,201);
+    posted.push(sixth.body);
+    const independent=await send('/api/posts',await fixture(),other);
+    assert.equal(independent.status,201);
+    posted.push(independent.body);
+    for(let i=0;i<40;i++) assert.equal((await send(route+'/vote-location',{samples:[]})).status,200);
+    const denied=await send(route+'/vote-location',{samples:[]});
+    assert.equal(denied.status,429);
+    assert.ok(Number(denied.retry)>0);
+    assert.match(denied.body.error,/秒後/);
+  }finally{
+    for(const item of posted) await request('/api/posts/'+item.post.id,'DELETE',null,item.management_token);
+    await request(route,'DELETE',null,management_token);
+  }
 });
 

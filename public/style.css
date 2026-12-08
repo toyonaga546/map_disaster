@@ -145,3 +145,5 @@ body{overflow-x:hidden}
   h1{font-size:22px}
   .location-button{padding:10px 10px;font-size:11px}
 }
+
+.vote-reference{font-size:12px;line-height:1.8;padding:10px 12px;background:#fff7ec;color:#885312;border-radius:8px}

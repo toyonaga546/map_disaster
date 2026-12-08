@@ -45,7 +45,7 @@ test('継続測位で範囲外・更新停止時に投票を止め、遅い応�
   clock=31000;timers[0].fn();await flush();
   assert.ok(buttons.every(button=>!button.disabled));
   assert.equal(cleared,0);
-  result='away';position(32000,35.006);
+  result='away';position(34000,35.006);
   assert.ok(buttons.every(button=>!button.disabled));
   await flush();
   assert.equal(state.textContent,'away');
@@ -172,5 +172,31 @@ test('範囲外で取り消した後も投票を押し直して位置確認か�
   position(20000);position(24000);position(28000);await flush();
   assert.equal(committed,1);
   assert.match(nodes['#vote-pending-state'].textContent,/確定しました/);
+});
+
+
+test('連続するGPS更新でも位置確認通信を2秒に1回へまとめる',async()=>{
+  const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
+  const code=source.slice(source.indexOf('let voteLocation = null;'),source.indexOf('function photoVoteSection(post)'));
+  const timers=[],state={},buttons=[{},{}];
+  let clock=1000,onPosition,calls=0;
+  const panel={isConnected:true,querySelector:()=>state,querySelectorAll:()=>buttons};
+  const context={AbortSignal,Date:{now:()=>clock},navigator:{geolocation:{
+    watchPosition(success){onPosition=success;return 1;},clearWatch(){}
+  }},setTimeout(fn,delay){timers.push({fn,delay});return timers.length;},clearTimeout(){},
+    api:async()=>{calls++;return {status:'verified',reason:'near'};}};
+  vm.createContext(context);
+  vm.runInContext(code+'globalThis.start=startVoteLocation;',context);
+  const position=time=>{clock=time;onPosition({coords:{latitude:35,longitude:139,accuracy:10},timestamp:time});};
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  context.start(panel,'one');
+  position(1000);position(5000);position(9000);await flush();
+  assert.equal(calls,1);
+  position(9500);position(10000);await flush();
+  assert.equal(calls,1);
+  const check=timers.at(-1);
+  assert.equal(check.delay,1000);
+  clock=11000;check.fn();await flush();
+  assert.equal(calls,2);
 });
 

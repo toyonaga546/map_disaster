@@ -1,3 +1,4 @@
+import { recentVotes, MIN_RECENT_VOTES, hasSituationDisagreement } from './vote-policy.js';
 import { assessPhotoLocation, photoTime } from './photo-evidence.js';
 
 // AIによる生成・加工が疑われるか。C2PAのAI生成・AI編集の記録か、投稿者によるSynthID検出の報告で判定する。
@@ -35,19 +36,17 @@ export function verificationSummary(post) {
     warnings.push('投稿者は、公式ツールでAIの電子透かしを検出したと報告しています。');
   }
 
-  const genuine = post.photo_votes?.genuine || 0;
-  const fake = post.photo_votes?.false || 0;
-  const total = genuine + fake;
-  const falseThreshold = total > 0 && fake * 4 >= total;
+  const recent = recentVotes(post.photo_votes);
+  const genuine = recent.genuine, fake = recent.false, total = recent.total;
+  const falseThreshold = hasSituationDisagreement(post.photo_votes);
   const mixed = falseThreshold && genuine * 4 >= total;
   if (total) {
-    const percent = (fake * 100 / total).toLocaleString('ja-JP', {maximumFractionDigits:2});
-    notes.push('投票した人の' + percent + '％が「現地の状況と異なる」と判断しています。（' + total + '票中' + fake + '票）');
-    const verified = (post.photo_votes?.verified_genuine || 0) + (post.photo_votes?.verified_false || 0);
-    notes.push('位置情報で現地付近を確認した票は' + verified + '票、以前の自己申告の票は' + (total-verified) + '票です。');
-  } else {
-    notes.push('投票はまだありません。');
-  }
+    const percent = (fake * 100 / total).toLocaleString('ja-JP',{maximumFractionDigits:2});
+    notes.push('直近24時間の回答の' + percent + '％が「現在の状況と異なる」です。（' + total + '票中' + fake + '票）');
+    if (total < MIN_RECENT_VOTES) notes.push('回答が少ないため参考情報です。');
+    notes.push('この回答は現在の状況についての情報です。写真が撮影時点で本物だったかを判定するものではありません。');
+  } else notes.push('直近24時間の回答はまだありません。');
+  if (recent.historical || recent.undated) notes.push('古い回答や日時不明の過去票は、現在の集計から除外しています。');
 
   const locationMatch = comparison?.status === 'complete' && comparison.result === 'consistent';
   if (locationMatch) notes.push('写真の建物や道路が、投稿場所の周辺画像と一致する可能性があります。');
@@ -64,7 +63,7 @@ export function verificationSummary(post) {
 
   if (warnings.length) return {tone:'attention',title:'確認が必要な点が見つかりました',notes:[...warnings,...notes]};
   if (mixed) return {tone:'attention',title:'現地での判断が分かれています',notes};
-  if (falseThreshold) return {tone:'attention',title:'現地から「状況と異なる」との声があります',notes};
+  if (falseThreshold) return {tone:'attention',title:'現在は写真と状況が変わっている可能性があります',notes};
   if (locationMatch) return {tone:'evidence',title:'周辺画像と場所が一致する手がかりがあります',notes};
   if (comparison?.status === 'pending') return {tone:'neutral',title:'画像と投稿場所を確認しています',notes};
   if (provenance === 'unavailable' || comparison?.status === 'unavailable') {
