@@ -64,16 +64,38 @@ function verificationSummaryHTML(post) {
 
 let voteLocation = null;
 
+function cancelPendingVote(job, message) {
+  if (!job.pendingChoice) return;
+  job.pendingChoice = null;
+  job.panel.querySelector('#vote-pending-state').textContent = message;
+}
+
+async function submitPhotoVote(choice, panel, id) {
+  if (voteLocation?.id !== id) startVoteLocation(panel, id);
+  const job = voteLocation;
+  if (!job || job.id !== id || job.submitting) return;
+  if (['away','unknown'].includes(job.status)) {
+    toast('現在地を再確認してから投票してください。');
+    return;
+  }
+  job.pendingChoice = choice;
+  panel.querySelector('#vote-pending-state').textContent =
+    (choice === 'genuine' ? '「真」' : '「偽」') + 'の投票を仮受付しました。位置確認後に確定します。';
+  if (job.status === 'verified') await commitPhotoVote(choice, panel, id);
+}
+
 function setVoteLocationState(job, status, message) {
   job.status = status;
+  if (['away','unknown'].includes(status)) cancelPendingVote(job, '位置を確認できないため、仮受付を取り消しました。');
   job.panel.querySelector('#vote-location-state').textContent = message;
   job.panel.querySelectorAll('[data-photo-vote]').forEach(button => {
-    button.disabled = status !== 'verified' || job.submitting;
+    button.disabled = ['away','unknown'].includes(status) || job.submitting;
   });
 }
 
 function stopVoteLocation() {
   if (!voteLocation) return;
+  cancelPendingVote(voteLocation, '画面を閉じたか再確認を開始したため、仮受付を取り消しました。');
   navigator.geolocation?.clearWatch(voteLocation.watch);
   clearTimeout(voteLocation.timer);
   clearTimeout(voteLocation.expiry);
@@ -85,7 +107,7 @@ async function updateVoteLocation(job) {
   setVoteLocationState(job, 'checking', '投稿地点との距離を確認しています。');
   try {
     const result = await api('/api/posts/' + job.id + '/vote-location', {
-      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({samples:job.samples})
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({samples:job.samples}),signal:AbortSignal.timeout(15000)
     });
     if (voteLocation !== job || revision !== job.revision || !job.panel.isConnected) return;
     const latest = job.samples.at(-1);
@@ -94,6 +116,9 @@ async function updateVoteLocation(job) {
       return;
     }
     setVoteLocationState(job, result.status, result.reason);
+    if (result.status === 'verified' && job.pendingChoice && !job.submitting) {
+      void commitPhotoVote(job.pendingChoice, job.panel, job.id);
+    }
   } catch (error) {
     if (voteLocation === job && revision === job.revision) {
       setVoteLocationState(job, 'unknown', error.message);
@@ -103,7 +128,7 @@ async function updateVoteLocation(job) {
 
 function startVoteLocation(panel, id) {
   stopVoteLocation();
-  const job = {id,panel,samples:[],status:'collecting',started:Date.now(),revision:0,ready:false,submitting:false};
+  const job = {id,panel,samples:[],status:'collecting',started:Date.now(),revision:0,ready:false,submitting:false,pendingChoice:null};
   setVoteLocationState(job, 'collecting', '現在地を確認中です（最大30秒）。');
   if (!navigator.geolocation) {
     setVoteLocationState(job, 'unknown', 'このブラウザでは位置情報を利用できません。');
@@ -126,6 +151,10 @@ function startVoteLocation(panel, id) {
       job.revision++;
       setVoteLocationState(job, 'unknown', '位置情報の更新が途切れました。投票を停止しています。');
     }, Math.max(0,sample.recorded_at + 30000 - now));
+    if (job.samples.length >= 3 && sample.recorded_at - job.samples[0].recorded_at >= 5000) {
+      job.ready = true;
+      clearTimeout(job.timer);
+    }
     if (job.ready) {
       void updateVoteLocation(job);
     } else {
@@ -151,14 +180,15 @@ function startVoteLocation(panel, id) {
 function photoVoteSection(post) {
   return '<section class="verification-block" id="photo-vote"><strong>現地の人の判断</strong>' +
     '<p id="photo-vote-summary" aria-live="polite">' + photoVoteSummary(post.photo_votes) + '</p>' +
-    '<p>投稿地点から500m以内で、位置情報を確認できている間に投票できます。</p>' +
+    '<p>先に投票を選べます。位置情報で投稿地点から500m以内と確認できたら確定します。</p>' +
     '<button type="button" class="secondary" data-verify-vote-location>現在地を確認する</button><p id="vote-location-state" role="status">現在地は未確認です。</p>' +
-    '<div class="field-row"><button type="button" class="secondary" data-photo-vote="genuine" disabled>真と判断</button>' +
-    '<button type="button" class="secondary" data-photo-vote="false" disabled>偽と判断</button></div>' +
-    '<small>最初の確認は最大30秒です。この画面を閉じるまで位置情報を継続取得し、範囲外や更新停止時は投票を止めます。位置情報そのものは保存・公開しません。今いる場所の確認であり、投稿時点の状況を見た証明ではありません。同じブラウザから投票し直すと前の票を置き換えます。</small></section>';
+    '<div class="field-row"><button type="button" class="secondary" data-photo-vote="genuine">真と判断</button>' +
+    '<button type="button" class="secondary" data-photo-vote="false">偽と判断</button></div>' +
+    '<p id="vote-pending-state" role="status">投票を選ぶと、現在地の確認も開始します。</p>' +
+    '<small>確認中の票は仮受付です。位置を確認できない場合や、確定前にこの画面を閉じた場合は取り消されます。最初の確認は最大30秒です。この画面を閉じるまで位置情報を継続取得し、範囲外や更新停止時は投票を止めます。位置情報そのものは保存・公開しません。今いる場所の確認であり、投稿時点の状況を見た証明ではありません。同じブラウザから投票し直すと前の票を置き換えます。</small></section>';
 }
 
-async function submitPhotoVote(choice, panel, id) {
+async function commitPhotoVote(choice, panel, id) {
   const job = voteLocation;
   if (job?.id !== id || job.status !== 'verified' || job.submitting || Date.now() - job.samples.at(-1).recorded_at >= 30000) {
     toast('現在地を確認してから投票してください。');
@@ -166,6 +196,8 @@ async function submitPhotoVote(choice, panel, id) {
   }
   const buttons = panel.querySelectorAll('[data-photo-vote]');
   job.submitting = true;
+  job.pendingChoice = null;
+  panel.querySelector('#vote-pending-state').textContent = '位置を確認しました。投票を確定しています。';
   buttons.forEach(button => button.disabled = true);
   try {
     const key = 'disaster-map-voter';
@@ -189,12 +221,14 @@ async function submitPhotoVote(choice, panel, id) {
       post.photo_votes = votes;
       renderFeed();
     }
+    panel.querySelector('#vote-pending-state').textContent = '投票を確定しました。';
     toast('投票を保存しました。');
   } catch (error) {
+    panel.querySelector('#vote-pending-state').textContent = '投票を確定できませんでした。再度投票してください。';
     toast(error.message || '投票を保存できませんでした。');
   } finally {
     job.submitting = false;
-    buttons.forEach(button => button.disabled = voteLocation !== job || job.status !== 'verified' || Date.now() - job.samples.at(-1).recorded_at >= 30000);
+    buttons.forEach(button => button.disabled = voteLocation !== job || ['away','unknown'].includes(job.status));
   }
 }
 
