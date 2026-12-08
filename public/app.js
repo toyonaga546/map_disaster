@@ -6,7 +6,7 @@ import { assessPhotoLocation, photoTimeLabel } from './photo-evidence.js';
 const $ = id => document.getElementById(id);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date = value => new Date(value).toLocaleString('ja-JP',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
-let posts=[], composing=false, picking=false, watch=null, gpsTimer=null, samples=[], gpsPositioned=false, imageData=null, previewURL=null, pickingPin=null, currentPin=null, activeDetail=null;
+let posts=[], composing=false, picking=false, watch=null, gpsTimer=null, gpsStaleTimer=null, samples=[], gpsPositioned=false, imageData=null, previewURL=null, pickingPin=null, currentPin=null, activeDetail=null;
 let manualPoint=false;
 let activeDetailPost=null;
 function toast(message) { $('toast').textContent=message; $('toast').hidden=false; clearTimeout(toast.timer); toast.timer=setTimeout(()=>$('toast').hidden=true,5500); }
@@ -126,7 +126,10 @@ function startVoteLocation(panel, id) {
         now - sample.recorded_at >= 30000 ||
         (job.samples.length && sample.recorded_at <= job.samples.at(-1).recorded_at)) return;
     job.samples.push(sample);
-    job.samples = job.samples.filter(item => now - item.recorded_at <= 30000).slice(-120);
+    // 配列内の最新測位との差も30秒以内に保ち、サーバー側の31秒上限と整合させる
+    job.samples = job.samples
+      .filter(item => now - item.recorded_at <= 30000 && sample.recorded_at - item.recorded_at <= 30000)
+      .slice(-120);
     clearTimeout(job.expiry);
     job.expiry = setTimeout(() => {
       if (voteLocation !== job) return;
@@ -411,9 +414,10 @@ $('feed').onclick = event => {
   else void showDetail(card.dataset.post);
 };
 function setPoint(lat,lng){$('latitude').value=lat.toFixed(6);$('longitude').value=lng.toFixed(6);if(pickingPin)map.removeLayer(pickingPin);pickingPin=L.circleMarker([lat,lng],{radius:12,color:'#245748',weight:3,fillOpacity:.25}).addTo(map);}
-function stopGPS(){if(watch!==null)navigator.geolocation.clearWatch(watch);watch=null;clearTimeout(gpsTimer);gpsTimer=null;}
+function stopGPS(){if(watch!==null)navigator.geolocation.clearWatch(watch);watch=null;clearTimeout(gpsTimer);gpsTimer=null;clearTimeout(gpsStaleTimer);gpsStaleTimer=null;}
 // フォームを開いている間はGPS監視を継続し、最新測位から30秒以内のデータだけを残す
 const GPS_WINDOW_MS=30000;
+const GPS_STALE_MS=90000;
 function pruneGPSSamples(list,latestTime){
   return list
     .filter(sample=>Number.isFinite(sample.recorded_at)&&latestTime-sample.recorded_at>=0&&latestTime-sample.recorded_at<=GPS_WINDOW_MS)
@@ -426,12 +430,17 @@ function startGPS(){
   $('gps-state').textContent='取得許可を確認中…（直近30秒分を保持）';
   watch=navigator.geolocation.watchPosition(position=>{
     const sample={latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy,recorded_at:position.timestamp};
-    if(!Number.isFinite(sample.recorded_at))return;
-    const latest=samples.length?Math.max(samples[samples.length-1].recorded_at,sample.recorded_at):sample.recorded_at;
-    // 最新値より古いキャッシュ測位は破棄し、逆行によるウィンドウずれを防ぐ
-    if(samples.length&&sample.recorded_at<samples[samples.length-1].recorded_at)return;
-    samples=pruneGPSSamples([...samples,sample],latest);
+    // 未来時刻や直前以前（同一・逆行）のキャッシュ測位は除外する
+    if(!Number.isFinite(sample.recorded_at)||sample.recorded_at>Date.now()+5000)return;
+    if(samples.length&&sample.recorded_at<=samples[samples.length-1].recorded_at)return;
+    samples=pruneGPSSamples([...samples,sample],sample.recorded_at);
     if(gpsTimer!==null){clearTimeout(gpsTimer);gpsTimer=null;}
+    clearTimeout(gpsStaleTimer);
+    // 一定時間更新が途切れた場合に静止やOS制限による失効を知らせる
+    gpsStaleTimer=setTimeout(()=>{
+      gpsStaleTimer=null;
+      if(samples.length)$('gps-state').textContent=`測位の更新が止まっています：${samples.length}件（送信前に「GPSを再取得」を押してください）`;
+    },GPS_STALE_MS);
     if(!gpsPositioned&&!manualPoint){gpsPositioned=true;setPoint(position.coords.latitude,position.coords.longitude);map.setView([position.coords.latitude,position.coords.longitude],16);}
     $('gps-state').textContent=`取得中：${samples.length}件（直近30秒） / 測位精度 約${Math.round(position.coords.accuracy)}m`;
   },error=>{
@@ -451,6 +460,7 @@ $('new-post').onclick=()=>{
   if(previewURL)URL.revokeObjectURL(previewURL);
   const center=map.getCenter();setPoint(center.lat,center.lng);$('compose').showModal();startGPS();
 };
+$('retry-gps').onclick=()=>{startGPS();};
 function cleanupCompose(){composing=false;picking=false;stopGPS();$('return-compose').hidden=true;if(pickingPin){map.removeLayer(pickingPin);pickingPin=null;}}
 $('compose').addEventListener('close',()=>{if(!picking)cleanupCompose();});
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$(b.dataset.close).close());
