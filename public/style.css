@@ -72,3 +72,76 @@ main{transition:grid-template-columns .2s ease}
 .feed-toggle:hover{background:#f3f7ef}
 @media(max-width:800px){.feed-collapsed{grid-template-columns:none}.feed-collapsed .feed{display:none}}
 @media(prefers-reduced-motion:reduce){main{transition:none}}
+
+/* スマホ最適化（タッチ操作・小さい画面・ノッチ付き端末） */
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+button,a,select,summary,label.upload{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+body{overflow-x:hidden}
+@media(max-width:800px){
+  /* 常に見える操作ボタンのため、ヘッダーを画面上部に固定する */
+  header{position:sticky;top:0;z-index:700;padding-top:env(safe-area-inset-top);padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right));height:calc(76px + env(safe-area-inset-top));min-width:0}
+  .brand{min-width:0}
+  .brand>span:last-child{min-width:0;white-space:nowrap}
+  .brand small{overflow:hidden;text-overflow:ellipsis;font-size:9px}
+  header .primary{flex:none;min-height:44px;white-space:nowrap}
+  .map-area{scroll-margin-top:calc(76px + env(safe-area-inset-top))}
+
+  /* 投稿一覧はスマホでは地図の下に常時表示（折りたたみは使わない） */
+  .feed-toggle{display:none}
+  .feed-collapsed .feed{display:block;visibility:visible;padding:24px 20px}
+  .feed{padding-bottom:calc(24px + env(safe-area-inset-bottom))}
+
+  /* 地図まわりのボタン・凡例の重なりを解消（現在地は右上、凡例は下で横スクロール） */
+  .location-button{top:12px;bottom:auto;right:12px;min-height:44px;padding:10px 14px}
+  .legend{left:12px;right:12px;bottom:24px;max-width:none;flex-wrap:nowrap;overflow-x:auto;white-space:nowrap;gap:12px;padding:10px 12px;-webkit-overflow-scrolling:touch}
+  .legend>span{flex:none}
+  .leaflet-control-zoom{margin-top:64px!important;margin-left:12px!important}
+  .leaflet-control-zoom a{width:40px!important;height:40px!important;line-height:40px!important}
+  .leaflet-bar a{font-size:20px}
+
+  /* iOS Safariで入力時に自動拡大されないよう、入力欄は16px以上にする */
+  input,textarea,select,.search-label input,.upload input{font-size:16px}
+  .quiet,.secondary{min-height:44px}
+  .primary{min-height:44px}
+  .report-card{padding:14px}
+  .report-card img{width:72px;height:72px}
+  .history-item{min-height:56px}
+
+  /* ダイアログ（投稿・管理・経過）はほぼ全幅で、見出しを固定 */
+  dialog:not(#detail){width:calc(100% - 16px);max-height:calc(100dvh - 16px);padding:18px 16px;border-radius:14px}
+  dialog:not(#detail) .dialog-head{position:sticky;top:-18px;z-index:2;margin:-18px -16px 0;padding:14px 16px;background:#fff;border-radius:14px 14px 0 0}
+  .close{flex:0 0 44px;width:44px;height:44px}
+  .close::before,.close::after{left:14px;top:21px}
+  .upload{padding:18px}
+  .preview{max-height:200px}
+  .field-row>*{min-width:0}
+  .consent input{width:22px;height:22px}
+
+  /* 詳細パネル（全画面）: 見出し行を詰め、ノッチ・ホームバーを避ける */
+  #detail{padding:18px max(16px,env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));overscroll-behavior:contain}
+  #detail .dialog-head{gap:8px;padding-top:calc(16px + env(safe-area-inset-top));top:-18px}
+  #detail .dialog-head .quiet{font-size:11px;padding:6px;white-space:nowrap}
+  #detail .dialog-head h2{font-size:17px}
+  .detail-photo{max-height:60dvh}
+  .vote-choice{min-height:56px}
+
+  .return-compose{bottom:calc(30px + env(safe-area-inset-bottom));max-width:calc(100% - 24px)}
+  #toast{bottom:calc(24px + env(safe-area-inset-bottom));max-width:calc(100% - 24px)}
+}
+
+/* 横向きスマホ: 縦が足りないので地図を大きく、ヘッダーを薄くする */
+@media(max-width:950px) and (orientation:landscape) and (max-height:520px){
+  header{height:calc(52px + env(safe-area-inset-top))}
+  .brand small{display:none}
+  .notice{min-height:0;padding:4px 15px}
+  .map-area{height:calc(100dvh - 60px);min-height:240px;scroll-margin-top:calc(52px + env(safe-area-inset-top))}
+  .legend{bottom:12px}
+}
+
+/* 極小画面（〜360px） */
+@media(max-width:360px){
+  .brand{font-size:16px;gap:8px}
+  .brand-icon{width:34px;height:34px;font-size:24px;line-height:34px}
+  h1{font-size:22px}
+  .location-button{padding:10px 10px;font-size:11px}
+}
