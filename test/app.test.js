@@ -291,16 +291,16 @@ test('表示期限は種類別で、期限ちょうどに履歴へ移り、解�
   assert.equal(postLifecycle({...post,resolved_at:new Date(start).toISOString()},start).status,'resolved');
 });
 
-test('GPS取得は30秒タイムアウトで継続し、一時エラーで取得済みデータを失わない', async () => {
+test('GPS取得は継続して直近30秒のサンプルだけ保持し、一時エラーやタイムアウトでデータを失わない', async () => {
   const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
   const start = source.indexOf('function stopGPS()');
   const end = source.indexOf("$('new-post').onclick", start);
-  let onSuccess, onError, watchOptions, timerCallback, clearedWatch = false, clearedTimer = false;
+  let onSuccess, onError, watchOptions, timerCallback, clearedWatch = false, clearedTimer = false, pointMoves = 0;
   const gpsState = { textContent: '' };
   const context = {
-    watch: null, gpsTimer: null, samples: [], manualPoint: false,
+    watch: null, gpsTimer: null, samples: [], gpsPositioned: false, manualPoint: false,
     $: id => id === 'gps-state' ? gpsState : null,
-    setPoint: () => {}, map: { setView: () => {} },
+    setPoint: () => { pointMoves++; }, map: { setView: () => {} },
     setTimeout: (fn) => { timerCallback = fn; return 99; },
     clearTimeout: () => { clearedTimer = true; },
     navigator: { geolocation: {
@@ -312,21 +312,39 @@ test('GPS取得は30秒タイムアウトで継続し、一時エラーで取得
   vm.runInContext(source.slice(start, end) + 'startGPS();', context);
   assert.equal(watchOptions.timeout, 30000);
 
+  // 未取得のまま30秒経過したときは案内を表示しつつ監視は止めない
+  timerCallback();
+  assert.equal(clearedWatch, false);
+  assert.match(gpsState.textContent, /取得できませんでした/);
+
   onSuccess({ coords: { latitude: 35.68, longitude: 139.76, accuracy: 12 }, timestamp: 1000 });
   assert.equal(context.samples.length, 1);
-  assert.match(gpsState.textContent, /取得中：1件/);
+  assert.equal(pointMoves, 1);
+  assert.match(gpsState.textContent, /取得中：1件（直近30秒）/);
 
   // 一時エラーやタイムアウトが発生しても取得済みデータを維持して待機を続ける
   onError({ code: 3 });
   assert.equal(clearedWatch, false);
-  assert.match(gpsState.textContent, /取得中：1件/);
+  assert.match(gpsState.textContent, /取得中：1件（直近30秒）/);
 
-  timerCallback();
-  assert.equal(clearedWatch, true);
-  assert.equal(gpsState.textContent, '取得完了：1件（30秒）');
+  // 30秒を超えて入力が続いていた場合は古いサンプルを捨てて直近30秒分だけを残す
+  onSuccess({ coords: { latitude: 35.6801, longitude: 139.7601, accuracy: 10 }, timestamp: 25000 });
+  onSuccess({ coords: { latitude: 35.6802, longitude: 139.7602, accuracy: 8 }, timestamp: 45000 });
+  assert.deepEqual([...context.samples.map(s => s.recorded_at)], [25000, 45000]);
+  assert.match(gpsState.textContent, /取得中：2件（直近30秒）/);
+
+  // ウィンドウが1件に戻っても初回の自動座標セットは再実行しない
+  onSuccess({ coords: { latitude: 35.6803, longitude: 139.7603, accuracy: 9 }, timestamp: 80000 });
+  assert.deepEqual([...context.samples.map(s => s.recorded_at)], [80000]);
+  assert.equal(pointMoves, 1);
+
+  // 最新値より古いキャッシュ測位は無視する
+  onSuccess({ coords: { latitude: 35.68, longitude: 139.76, accuracy: 20 }, timestamp: 60000 });
+  assert.deepEqual([...context.samples.map(s => s.recorded_at)], [80000]);
 
   // 許可拒否のときだけ即時に監視を停止する
   clearedWatch = false;
+  clearedTimer = false;
   vm.runInContext('startGPS();', context);
   onError({ code: 1 });
   assert.equal(clearedWatch, true);
