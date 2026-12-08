@@ -363,7 +363,7 @@ test('GPS取得は継続して直近30秒のサンプルだけ保持し、一時
   assert.match(gpsState.textContent, /許可されていません/);
 });
 
-test('詳細画面の「地図でこの場所を見る」ボタンで詳細を閉じて投稿地点へ地図を移動する', async () => {
+test('詳細パネルを開くと投稿地点へ地図が移動し、「地図でこの場所を見る」でも再移動する', async () => {
   const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
   const start = source.indexOf('async function showDetail(id)');
   const end = source.indexOf('//管理リンクと起動', start);
@@ -377,7 +377,7 @@ test('詳細画面の「地図でこの場所を見る」ボタンで詳細を�
   const content = { innerHTML: '', onclick: null };
   const dialog = {
     open: false,
-    showModal() { this.open = true; },
+    show() { this.open = true; },
     close() { this.open = false; },
     addEventListener() {}
   };
@@ -397,9 +397,14 @@ test('詳細画面の「地図でこの場所を見る」ボタンで詳細を�
   assert.match(content.innerHTML, /data-focus-map/);
   assert.equal(dialog.open, true);
 
-  // ボタンを押したとき詳細を閉じて該当座標へ地図を移動する
+  // 詳細を開いた時点で投稿地点へ地図が移動している
+  assert.equal(moved.coords[0], 35.6812);
+  assert.equal(moved.coords[1], 139.7671);
+  moved = null;
+
+  // ボタンを押すと詳細パネルは開いたまま該当座標へ地図を移動する
   content.onclick({ target: { closest: selector => selector === '[data-focus-map]' ? {} : null } });
-  assert.equal(dialog.open, false);
+  assert.equal(dialog.open, true);
   assert.equal(context.mapMovedByUser, true);
   assert.equal(moved.coords[0], 35.6812);
   assert.equal(moved.coords[1], 139.7671);

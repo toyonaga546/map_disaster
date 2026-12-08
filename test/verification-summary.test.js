@@ -60,13 +60,13 @@ test('投稿詳細を画像・説明・投票・まとめの順に表示し、�
   const post={id:'one',image_url:'/images/one.jpg',created_at:'2026-12-01T00:00:00Z',
     latitude:35,longitude:139,description:'説明本文',gps:{label:'GPS',reason:'GPS理由'},
     ai:{reason:'比較理由'},metadata:{status:'確認できない',warnings:[]}};
-  const content={innerHTML:''}, dialog={open:false,showModal(){this.open=true;},addEventListener(){}};
-  const context={stopVoteLocation(){},$:id=>id==='detail-content'?content:dialog,
+  const content={innerHTML:''}, dialog={open:false,show(){this.open=true;},addEventListener(){}};
+  const context={activeDetail:null,activeDetailPost:null,stopVoteLocation(){},$:id=>id==='detail-content'?content:dialog,
     api:async()=>({post,history:[],priority:[]}),date:s=>s,escape:s=>String(s??''),
     photoVoteSection:()=>'<section>投票欄</section>',
     verificationSummaryHTML:()=>'<section>確認結果まとめ</section>',
     hazardDetails:()=>'',provenanceHTML:()=>'',synthidReviewHTML:()=>'',photoLocationHTML:()=>'',photoTimeLabel:()=>'',streetviewHTML:()=>'<section>比較写真</section>',
-    aiLabel:()=>'',toast:message=>assert.fail(message)};
+    aiLabel:()=>'',map:{setView(){}},toast:message=>assert.fail(message)};
   vm.createContext(context);
   await vm.runInContext(source.slice(start,end)+'showDetail("one");',context);
   const html=content.innerHTML;
