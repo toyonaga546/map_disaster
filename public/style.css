@@ -153,3 +153,21 @@ body{overflow-x:hidden}
 #related-post-field[hidden]{display:none}.source-badge{white-space:nowrap}#group-links{overflow-wrap:anywhere}#resolution-candidates article+article{margin-top:18px;border-top:1px solid var(--border);padding-top:18px}
 /* トーストが隠れるモーダルダイアログ内でもエラーを直ちに表示する */
 .form-error{margin:12px 0;padding:10px 12px;border-radius:8px;background:#fff0eb;border:1px solid #f0d3ca;color:#9d4436;font-size:12px;line-height:1.6}
+/* 信頼性の総合目安とプラス・マイナス・未確認の視覚的分離 */
+.summary-verdict{display:flex;align-items:flex-start;gap:12px;margin-bottom:14px}
+.verdict-pill{flex:none;font-size:12px;font-weight:700;padding:5px 11px;border-radius:20px;line-height:1.4;background:#e4e8e5;color:#3d4d47}
+.verdict-danger .verdict-pill{background:#ac2828;color:#fff}
+.verdict-caution .verdict-pill{background:#a45c08;color:#fff}
+.verdict-good .verdict-pill{background:#245748;color:#fff}
+.verdict-desc{font-size:12px;line-height:1.65;color:var(--muted);margin:6px 0 0}
+.summary-group{margin-top:12px;padding:12px 14px;border-radius:8px;background:#fff;border:1px solid var(--border)}
+.summary-group h3{font-size:13px;margin:0 0 8px}
+.summary-group ul{margin:0;padding-left:18px}
+.group-negative{background:#fff8f5;border-color:#f0d3ca}
+.group-negative h3{color:#9d4436}
+.group-positive{background:#f2f8f4;border-color:#cce0d3}
+.group-positive h3{color:#245748}
+.group-neutral{background:#f7f8f6}
+.group-neutral summary{font-size:12px;font-weight:600;color:var(--muted);cursor:pointer}
+.group-neutral ul{margin-top:8px}
+.tag.good{background:#e2efe7;color:#245748}

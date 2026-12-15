@@ -95,12 +95,25 @@ function refreshVisibleVoteSummary() {
 }
 
 
+function summaryItemsHTML(items) {
+  const sourceLabel = { system:'システムの確認', author:'投稿者の報告', community:'現地からの回答' };
+  return '<ul>' + items.map(item =>
+    '<li><span class="source-badge source-' + item.source + '">' + sourceLabel[item.source] + '</span> ' + escape(item.text) + '</li>'
+  ).join('') + '</ul>';
+}
+
 function verificationSummaryHTML(post) {
   const result = verificationSummary(post);
+  const verdict = result.verdict;
+  const groups = result.groups;
+  // プラス・マイナス・未確認を色分けして並べ、結論の目安を一目で把握できるようにする
   return '<section class="verification-summary summary-' + result.tone + '" aria-label="確認結果のまとめ">' +
-    '<h2>' + result.title + '</h2><ul>' +
-    result.findings.map(item => '<li><span class="source-badge source-' + item.source + '">' + ({system:'システムの確認',author:'投稿者の報告',community:'現地からの回答'}[item.source]) + '</span> ' + escape(item.text) + '</li>').join('') +
-    '</ul></section>';
+    '<div class="summary-verdict verdict-' + verdict.level + '"><span class="verdict-pill">' + escape(verdict.label) + '</span>' +
+    '<div><h2>' + escape(result.title) + '</h2><p class="verdict-desc">' + escape(verdict.description) + '</p></div></div>' +
+    (groups.negative.length ? '<div class="summary-group group-negative"><h3>! 注意が必要な点（' + groups.negative.length + '件）</h3>' + summaryItemsHTML(groups.negative) + '</div>' : '') +
+    (groups.positive.length ? '<div class="summary-group group-positive"><h3>✓ 信頼性を支える手がかり（' + groups.positive.length + '件）</h3>' + summaryItemsHTML(groups.positive) + '</div>' : '') +
+    (groups.neutral.length ? '<details class="summary-group group-neutral"><summary>− まだ確認できていない点・補足（' + groups.neutral.length + '件）</summary>' + summaryItemsHTML(groups.neutral) + '</details>' : '') +
+    '</section>';
 }
 
 let voteLocation = null;
@@ -454,11 +467,14 @@ function renderFeed() {
   $('feed').innerHTML = visibleGroups.length ? visibleGroups.map(group => {
     const latest = groupMapTarget(group, archive).representative;
     const label = hazardTypes.get(group.category)?.[1] || '種類不明';
+    const verdict = verificationSummary(latest).verdict;
+    const verdictClass = verdict.level === 'good' ? 'good' : (verdict.level === 'danger' || verdict.level === 'caution') ? 'attention' : 'unknown';
     return '<button class="report-card" data-post="' + latest.id + '"><img src="' +
       escape(latest.image_url) + '" alt="代表の投稿写真" loading="lazy"><time>' +
       escape(photoTimeLabel(latest)) + '</time><small>' + date(latest.created_at) + ' 投稿</small><p>' + escape(latest.description.slice(0,85)) +
       '</p><div class="tags"><span class="tag">' + label + ' · 投稿' + group.posts.length +
-      '件</span><span class="tag unknown">' + (group.active.length?'現在の投稿に表示中':group.posts.some(post=>postLifecycle(post).status==='expired')?'期限切れ・現在の状況は未確認':'解消の確認報告あり') +
+      '件</span><span class="tag ' + verdictClass + '">' + escape(verdict.label) +
+      '</span><span class="tag unknown">' + (group.active.length?'現在の投稿に表示中':group.posts.some(post=>postLifecycle(post).status==='expired')?'期限切れ・現在の状況は未確認':'解消の確認報告あり') +
       '</span></div></button>';
   }).join('') : '<div class="empty"><h3>該当する投稿がありません</h3></div>';
   markers.clearLayers();
