@@ -56,13 +56,13 @@ select{font:inherit;display:block;width:100%;margin-top:8px;padding:10px;border:
 
 .report-card>time,.report-card>small{display:block;font-size:10px;color:var(--muted);line-height:1.6}
 
-/* 投稿詳細: 地図の右側65%を占めるサイドパネル（スマホでは全面表示） */
-#detail{position:absolute;z-index:800;top:12px;right:0;bottom:0;left:auto;width:65%;min-width:min(420px,100%);height:auto;max-height:none;margin:0;padding:24px 28px 32px;overflow-y:auto;border:1px solid var(--border);border-right:0;border-bottom:0;border-radius:16px 0 0 0;background:#fff;box-shadow:0 8px 32px #182d3033;color:#243e37}
-#detail[open]{display:block;animation:detail-slide .22s ease-out}
+/* 投稿詳細・災害の経過: 地図の右側65%を占めるサイドパネル（スマホでは全面表示） */
+#detail,#incident{position:absolute;z-index:800;top:12px;right:0;bottom:0;left:auto;width:65%;min-width:min(420px,100%);height:auto;max-height:none;margin:0;padding:24px 28px 32px;overflow-y:auto;border:1px solid var(--border);border-right:0;border-bottom:0;border-radius:16px 0 0 0;background:#fff;box-shadow:0 8px 32px #182d3033;color:#243e37}
+#detail[open],#incident[open]{display:block;animation:detail-slide .22s ease-out}
 @keyframes detail-slide{from{transform:translateX(24px);opacity:0}to{transform:none;opacity:1}}
-#detail .dialog-head{position:sticky;top:-24px;z-index:1;margin:-24px -28px 0;padding:20px 28px 15px;background:#fff;border-radius:16px 0 0 0}
-@media(max-width:800px){#detail{position:fixed;z-index:1000;inset:0;width:100%;min-width:0;border:0;border-radius:0;box-shadow:none;padding:18px 16px 28px}#detail .dialog-head{top:-18px;margin:-18px -16px 0;padding:16px;border-radius:0}}
-@media(prefers-reduced-motion:reduce){#detail[open]{animation:none}}
+#detail .dialog-head,#incident .dialog-head{position:sticky;top:-24px;z-index:1;margin:-24px -28px 0;padding:20px 28px 15px;background:#fff;border-radius:16px 0 0 0}
+@media(max-width:800px){#detail,#incident{position:fixed;z-index:1000;inset:0;width:100%;min-width:0;border:0;border-radius:0;box-shadow:none;padding:18px 16px 28px}#detail .dialog-head,#incident .dialog-head{top:-18px;margin:-18px -16px 0;padding:16px;border-radius:0}}
+@media(prefers-reduced-motion:reduce){#detail[open],#incident[open]{animation:none}}
 
 /* 左の投稿一覧パネルの折りたたみ */
 main{transition:grid-template-columns .2s ease}
@@ -107,9 +107,9 @@ body{overflow-x:hidden}
   .report-card img{width:72px;height:72px}
   .history-item{min-height:56px}
 
-  /* ダイアログ（投稿・管理・経過）はほぼ全幅で、見出しを固定 */
-  dialog:not(#detail){width:calc(100% - 16px);max-height:calc(100dvh - 16px);padding:18px 16px;border-radius:14px}
-  dialog:not(#detail) .dialog-head{position:sticky;top:-18px;z-index:2;margin:-18px -16px 0;padding:14px 16px;background:#fff;border-radius:14px 14px 0 0}
+  /* ダイアログ（投稿・管理）はほぼ全幅で、見出しを固定 */
+  dialog:not(#detail):not(#incident){width:calc(100% - 16px);max-height:calc(100dvh - 16px);padding:18px 16px;border-radius:14px}
+  dialog:not(#detail):not(#incident) .dialog-head{position:sticky;top:-18px;z-index:2;margin:-18px -16px 0;padding:14px 16px;background:#fff;border-radius:14px 14px 0 0}
   .close{flex:0 0 44px;width:44px;height:44px}
   .close::before,.close::after{left:14px;top:21px}
   .upload{padding:18px}
@@ -118,10 +118,10 @@ body{overflow-x:hidden}
   .consent input{width:22px;height:22px}
 
   /* 詳細パネル（全画面）: 見出し行を詰め、ノッチ・ホームバーを避ける */
-  #detail{padding:18px max(16px,env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));overscroll-behavior:contain}
-  #detail .dialog-head{gap:8px;padding-top:calc(16px + env(safe-area-inset-top));top:-18px}
-  #detail .dialog-head .quiet{font-size:11px;padding:6px;white-space:nowrap}
-  #detail .dialog-head h2{font-size:17px}
+  #detail,#incident{padding:18px max(16px,env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));overscroll-behavior:contain}
+  #detail .dialog-head,#incident .dialog-head{gap:8px;padding-top:calc(16px + env(safe-area-inset-top));top:-18px}
+  #detail .dialog-head .quiet,#incident .dialog-head .quiet{font-size:11px;padding:6px;white-space:nowrap}
+  #detail .dialog-head h2,#incident .dialog-head h2{font-size:17px}
   .detail-photo{max-height:60dvh}
   .vote-choice{min-height:56px}
 
