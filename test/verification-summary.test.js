@@ -115,3 +115,55 @@ test('確認結果はシステム・投稿者・現地からの回答の出所�
  assert.ok(result.findings.some(item=>item.source==='community'&&item.text.includes('回答')));
  assert.deepEqual(result.findings.map(item=>item.text),result.notes);
 });
+
+test('総合目安とプラス・マイナス・未確認の3区分を出し分ける', async () => {
+  const nowIso = new Date().toISOString();
+  // 強い警告があれば要注意となり、プラスと未確認もそれぞれの区分へ分かれる
+  const danger = verificationSummary({
+    provenance: { status: 'ai_generated' },
+    ai: { status: 'complete', result: 'consistent' },
+    photo_votes: { genuine: 5, false: 0, activity: [{ at: nowIso, genuine: 5, false: 0 }] }
+  });
+  assert.equal(danger.verdict.level, 'danger');
+  assert.equal(danger.verdict.label, '要注意');
+  assert.ok(danger.groups.negative.some(item => item.text.includes('AIで作られた記録')));
+  assert.ok(danger.groups.positive.some(item => item.text.includes('一致する可能性')));
+  assert.ok(danger.groups.positive.some(item => item.text.includes('0％が「現在の状況と異なる」')));
+
+  // GPSの軽微なズレのみなら一部注意になる
+  const caution = verificationSummary({ gps: { status: 'attention' } });
+  assert.equal(caution.verdict.level, 'caution');
+  assert.equal(caution.verdict.label, '一部注意');
+
+  // マイナスが無く周辺画像一致や来歴確認済みがあれば手がかりありになる
+  const good = verificationSummary({
+    provenance: { status: 'verified' },
+    gps: { status: 'consistent', distance: 10, accuracy: 10 },
+    ai: { status: 'complete', result: 'consistent' }
+  });
+  assert.equal(good.verdict.level, 'good');
+  assert.equal(good.verdict.label, '手がかりあり');
+  assert.ok(good.groups.positive.some(item => item.text.includes('AI生成・編集の記録はありません')));
+
+  // 材料が乏しい場合は判断材料不足になる
+  const insufficient = verificationSummary({});
+  assert.equal(insufficient.verdict.level, 'neutral');
+  assert.equal(insufficient.verdict.label, '判断材料不足');
+  assert.ok(insufficient.groups.neutral.length >= 2);
+
+  // 詳細パネルのHTMLに総合目安と3区分のブロックが含まれる
+  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function summaryItemsHTML(');
+  const end = source.indexOf('let voteLocation = null;', start);
+  const ctx = { verificationSummary, escape: s => String(s ?? '') };
+  vm.createContext(ctx);
+  vm.runInContext(source.slice(start, end), ctx);
+  const html = ctx.verificationSummaryHTML({
+    provenance: { status: 'ai_generated' },
+    ai: { status: 'complete', result: 'consistent' }
+  });
+  assert.match(html, /verdict-danger/);
+  assert.match(html, /注意が必要な点/);
+  assert.match(html, /信頼性を支える手がかり/);
+  assert.match(html, /まだ確認できていない点・補足/);
+});
