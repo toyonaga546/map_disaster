@@ -404,7 +404,10 @@ function showIncident(group) {
       (event.image ? '<img src="' + escape(event.image) + '" alt="現地の報告写真" loading="lazy">' : '') +
       '<p>' + escape(event.note) + '</p><p class="muted">' + escape(lifecycleLabel(event.post)) + '</p><button class="secondary" data-timeline-post="' +
       event.post.id + '">投稿の詳細を開く</button></li>').join('') + '</ol>';
-  if (!$('incident').open) $('incident').showModal();
+  // 投稿詳細と同じ右側のパネルに出すので、開いている詳細は閉じる
+  if ($('detail').open) $('detail').close();
+  if (!$('incident').open) $('incident').show();
+  $('incident').scrollTop = 0;
 }
 
 $('incident-content').onclick = event => {
@@ -617,6 +620,7 @@ $('post-form').onsubmit=async event=>{
 //詳細画面
 async function showDetail(id){
   stopVoteLocation();
+  if($('incident').open)$('incident').close();
   try{
     const wasOpen=$('detail').open, changed=activeDetail!==id;
     const {post:p,history,priority}=await api(`/api/posts/${id}`);activeDetail=id;activeDetailPost=p;
