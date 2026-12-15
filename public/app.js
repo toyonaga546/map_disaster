@@ -430,14 +430,14 @@ function bindIncidentInfo(layer, label, group) {
     button.textContent = '時系列を見る';
     button.addEventListener('click', () => {
       layer.closePopup();
-      showIncident(group);
+      if (!picking) showIncident(group);
     });
     content.append(summary, button);
-    return layer.bindPopup(content);
+    return layer.bindPopup(content).on('popupopen', () => { if (picking) layer.closePopup(); });
   }
   return layer.bindTooltip(label, {
     permanent:false,sticky:true,direction:'top',className:'incident-label'
-  }).on('click', () => showIncident(group));
+  }).on('click', () => { if (!picking) showIncident(group); });
 }
 
 
@@ -506,7 +506,7 @@ function renderFeed() {
       bindIncidentInfo(marker, summary, group).addTo(markers);
     } else {
       marker.bindTooltip(markerLabel, {direction:'top'})
-        .on('click', () => showDetail(representative.id)).addTo(markers);
+        .on('click', () => { if (!picking) showDetail(representative.id); }).addTo(markers);
     }
   }
 }
@@ -516,13 +516,14 @@ $('search').oninput=renderFeed;
 $('post-view').onchange=renderFeed;
 setInterval(() => { renderFeed(); refreshVisibleVoteSummary(); }, 30000);
 $('feed').onclick = event => {
+  if (picking) return;
   const card = event.target.closest('[data-post]');
   if (!card) return;
   const group = groupIncidents(posts).find(group => group.posts.some(post => post.id === card.dataset.post));
   if (group && (group.posts.length > 1 || group.resolution_reports?.length)) showIncident(group);
   else void showDetail(card.dataset.post);
 };
-function setPoint(lat,lng){$('latitude').value=lat.toFixed(6);$('longitude').value=lng.toFixed(6);if(pickingPin)map.removeLayer(pickingPin);pickingPin=L.circleMarker([lat,lng],{radius:12,color:'#245748',weight:3,fillOpacity:.25}).addTo(map);}
+function setPoint(lat,lng){$('latitude').value=lat.toFixed(6);$('longitude').value=lng.toFixed(6);if(pickingPin)map.removeLayer(pickingPin);pickingPin=L.circleMarker([lat,lng],{radius:12,color:'#245748',weight:3,fillOpacity:.25,interactive:false}).addTo(map);}
 function stopGPS(){if(watch!==null)navigator.geolocation.clearWatch(watch);watch=null;clearTimeout(gpsTimer);gpsTimer=null;clearTimeout(gpsStaleTimer);gpsStaleTimer=null;}
 // フォームを開いている間はGPS監視を継続し、最新測位から30秒以内のデータだけを残す
 const GPS_WINDOW_MS=30000;
@@ -570,13 +571,20 @@ $('new-post').onclick=()=>{
   $('detail').close();const center=map.getCenter();setPoint(center.lat,center.lng);$('compose').showModal();startGPS();
 };
 $('retry-gps').onclick=()=>{startGPS();};
-function cleanupCompose(){composing=false;picking=false;stopGPS();$('return-compose').hidden=true;if(pickingPin){map.removeLayer(pickingPin);pickingPin=null;}}
+// 場所選択モードの切り替えと、既存ピン・エリア円の操作無効化をまとめて行う
+function setPickingMode(active){
+  picking=active;
+  $('return-compose').hidden=!active;
+  map.getContainer?.().classList.toggle('picking-location',active);
+  if(active)map.closePopup?.();
+}
+function cleanupCompose(){composing=false;setPickingMode(false);stopGPS();if(pickingPin){map.removeLayer(pickingPin);pickingPin=null;}}
 $('compose').addEventListener('close',()=>{if(!picking)cleanupCompose();});
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$(b.dataset.close).close());
-$('pick-location').onclick=()=>{picking=true;$('compose').close();$('return-compose').hidden=false;scrollMapIntoView();toast('地図をタップして投稿場所を選んでください。');};
+$('pick-location').onclick=()=>{setPickingMode(true);$('compose').close();if($('incident').open)$('incident').close();scrollMapIntoView();toast('地図をタップして投稿場所を選んでください。');};
 map.on('click',e=>{if(picking){manualPoint=true;setPoint(e.latlng.lat,e.latlng.lng);}});
 [$('latitude'),$('longitude')].forEach(input=>input.oninput=()=>manualPoint=true);
-$('return-compose').onclick=()=>{picking=false;$('return-compose').hidden=true;$('compose').showModal();};
+$('return-compose').onclick=()=>{setPickingMode(false);$('compose').showModal();};
 $('photo').onchange=()=>{
   imageData=null;const file=$('photo').files[0];setFormError('compose-error');
   if(!file)return;
