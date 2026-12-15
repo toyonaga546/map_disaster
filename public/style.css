@@ -171,3 +171,6 @@ body{overflow-x:hidden}
 .group-neutral summary{font-size:12px;font-weight:600;color:var(--muted);cursor:pointer}
 .group-neutral ul{margin-top:8px}
 .tag.good{background:#e2efe7;color:#245748}
+/* 場所選択モード中は既存ピンやエリア円がクリックを横取りしないようにする */
+#map.picking-location .leaflet-marker-pane,#map.picking-location .leaflet-overlay-pane,#map.picking-location .leaflet-popup-pane{pointer-events:none!important}
+#map.picking-location{cursor:crosshair}

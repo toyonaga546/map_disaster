@@ -458,6 +458,55 @@ test('複数オリジン・リバースプロキシの許可判定と表示期�
   assert.match(expiredHtml, /過去の投稿/);
 });
 
+test('場所選択モード中は既存エリアやピンをクリックしても経過・詳細を開かない', async () => {
+  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const bindCode = source.slice(
+    source.indexOf('function bindIncidentInfo('),
+    source.indexOf('// 複数件の投稿が集まるインシデントについて')
+  );
+  const pickCode = source.slice(
+    source.indexOf('function setPickingMode('),
+    source.indexOf('function cleanupCompose(')
+  );
+  const classes = new Set();
+  const returnButton = { hidden: true };
+  let closedPopups = 0, openedIncidents = 0, clickHandler = null;
+  const fakeLayer = {
+    bindTooltip() { return this; },
+    on(event, fn) { if (event === 'click') clickHandler = fn; return this; }
+  };
+  const ctx = {
+    picking: false,
+    $: id => id === 'return-compose' ? returnButton : {},
+    window: { matchMedia: () => ({ matches: false }) },
+    map: {
+      getContainer: () => ({ classList: { toggle: (name, on) => on ? classes.add(name) : classes.delete(name) } }),
+      closePopup: () => { closedPopups++; }
+    },
+    showIncident: () => { openedIncidents++; }
+  };
+  vm.createContext(ctx);
+  vm.runInContext(bindCode + pickCode, ctx);
+
+  ctx.bindIncidentInfo(fakeLayer, 'ラベル', { id: 'g1' });
+  ctx.setPickingMode(true);
+  assert.equal(ctx.picking, true);
+  assert.equal(returnButton.hidden, false);
+  assert.equal(classes.has('picking-location'), true);
+  assert.equal(closedPopups, 1);
+
+  // 場所選択中にエリアクリックが発火しても経過画面を開かない
+  clickHandler();
+  assert.equal(openedIncidents, 0);
+
+  // 場所選択を解除すると通常どおり開く
+  ctx.setPickingMode(false);
+  assert.equal(returnButton.hidden, true);
+  assert.equal(classes.has('picking-location'), false);
+  clickHandler();
+  assert.equal(openedIncidents, 1);
+});
+
 
 test('授業用の投稿は5件を超えて受け付け、投票と位置確認の連続送信には待ち時間を返す',async()=>{
   const created=await request('/api/posts','POST',await fixture());
