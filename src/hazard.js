@@ -15,7 +15,7 @@ export async function assessHazard(description, photo, request = fetch) {
       signal: AbortSignal.timeout(45000),
       headers: { Authorization: 'Bearer ' + process.env.OPENAI_API_KEY, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: 'gpt-4.1-mini', store: false, max_completion_tokens: 300,
+        model: 'gpt-6-luna', store: false, max_completion_tokens: 300,
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: [
