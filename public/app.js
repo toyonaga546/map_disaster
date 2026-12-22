@@ -1,6 +1,6 @@
 import { postLifecycle, lifecycleLabel } from './lifecycle.js';
 import { recentVotes, MIN_RECENT_VOTES, hasSituationDisagreement } from './vote-policy.js';
-import { verificationSummary, aiInvolvementSuspected } from './verification-summary.js';
+import { verificationSummary, aiInvolvementSuspected, verificationDetailPolarities } from './verification-summary.js';
 import { groupIncidents, incidentTimeline, distanceMeters, selectIncidentGroups, groupMapTarget } from './incidents.js';
 import { assessPhotoLocation, photoTimeLabel } from './photo-evidence.js';
 
@@ -364,6 +364,28 @@ function provenanceHTML(post) {
     '<small>署名情報がなくてもAI生成の可能性はあります。撮影場所・日時や投稿内容の真偽は、現地情報と合わせて確認してください。</small></section>';
 }
 
+// 詳しい確認結果の各項目を「確認できた・不明・デマの可能性が高い」の3つに分けて並べる
+function verificationDetailGroupsHTML(p) {
+  const polarity = verificationDetailPolarities(p);
+  const blocks = [
+    ['hazard', hazardDetails(p)],
+    ['provenance', provenanceHTML(p)],
+    ['synthid', synthidReviewHTML(p)],
+    ['location', photoLocationHTML(p)],
+    ['ai', `<section class="verification-block"><strong>◇ ${aiLabel(p)}</strong><p>${escape(p.ai.reason)}</p><small>AIが周辺画像と場所の特徴を比べた参考情報です。投稿内容の真偽を保証しません。</small></section>`],
+    ['streetview', streetviewHTML(p)],
+    ['metadata', `<section class="verification-block"><strong>写真メタデータ · ${escape(p.metadata.status)}</strong><p>撮影日時：${escape(photoTimeLabel(p))}<br>カメラ：${escape(p.metadata.camera || '確認できない')}<br>編集ソフト：${escape(p.metadata.software || '確認できない')}<br>写真の位置情報：${escape(p.metadata.location || '確認できない')}</p>${p.metadata.warnings.map(w=>`<p>${escape(w)}</p>`).join('')}<small>メタデータがないことは、写真が未編集である証明にはなりません。公開画像からメタデータを除去しています。</small></section>`]
+  ];
+  const groups = [
+    ['positive', '✓ 確認できた'],
+    ['neutral', '− 不明'],
+    ['negative', '! デマの可能性が高い']
+  ];
+  return groups.map(([key, title]) => {
+    const items = blocks.filter(([name]) => polarity[name] === key).map(([, html]) => html);
+    return `<section class="detail-group detail-group-${key}"><h3>${title}（${items.length}件）</h3>${items.length ? items.join('') : '<p class="muted">該当する項目はありません。</p>'}</section>`;
+  }).join('');
+}
 function hazardDetails(post) {
   const { label, reason } = hazardDisplay(post);
   return '<section class="verification-block"><strong>被災状況のAI推定 · ' + label + '</strong>' +
@@ -634,7 +656,7 @@ async function showDetail(id){
     const {post:p,history,priority}=await api(`/api/posts/${id}`);activeDetail=id;activeDetailPost=p;
     const preferred=history.filter(p=>priority.includes(p.id)), others=history.filter(p=>!priority.includes(p.id));
     const historyHTML=list=>list.map(h=>`<button class="history-item" data-history="${h.id}"><img src="${h.image_url}" alt="過去の投稿写真" loading="lazy"><span>${escape(photoTimeLabel(h))}<br>${date(h.created_at)} 投稿${h.id===id?' · 表示中':''}<br>${escape(h.description.slice(0,65))}</span></button>`).join('');
-    $('detail-content').innerHTML=`<img class="detail-photo" src="${p.image_url}" alt="現地の投稿写真"><p class="detail-date">${escape(photoTimeLabel(p))}<br>${date(p.created_at)} 投稿${p.updated_at?` / ${date(p.updated_at)} 編集`:''}<br>投稿地点 ${p.latitude.toFixed(5)}, ${p.longitude.toFixed(5)}</p><button type="button" class="secondary" data-focus-map>⌖ 地図でこの場所を見る</button><p class="detail-description">${escape(p.description)}</p>${lifecycleHTML(p)}<button class="quiet" data-group-feedback="${p.id}">まとまりが違うと報告する</button>${p.report_kind==='resolution'?'':photoVoteSection(p)}<div id="verification-summary" aria-live="polite">${verificationSummaryHTML(p)}</div><details class="verification-details"><summary>詳しい確認結果を見る</summary>${hazardDetails(p)}${provenanceHTML(p)}${synthidReviewHTML(p)}${photoLocationHTML(p)}<section class="verification-block"><strong>◇ ${aiLabel(p)}</strong><p>${escape(p.ai.reason)}</p><small>AIが周辺画像と場所の特徴を比べた参考情報です。投稿内容の真偽を保証しません。</small></section>${streetviewHTML(p)}<section class="verification-block"><strong>写真メタデータ · ${escape(p.metadata.status)}</strong><p>撮影日時：${escape(photoTimeLabel(p))}<br>カメラ：${escape(p.metadata.camera || '確認できない')}<br>編集ソフト：${escape(p.metadata.software || '確認できない')}<br>写真の位置情報：${escape(p.metadata.location || '確認できない')}</p>${p.metadata.warnings.map(w=>`<p>${escape(w)}</p>`).join('')}<small>メタデータがないことは、写真が未編集である証明にはなりません。公開画像からメタデータを除去しています。</small></section><a class="secondary" href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p.latitude},${p.longitude}" target="_blank" rel="noopener noreferrer">Googleで周辺のストリートビューを確認 ↗</a><p class="muted">外部サイトを開きます。撮影時期が現在と異なる場合や、画像が存在しない場合があります。</p></details><h2>同じ場所の投稿 <small>半径100m・${history.length}件</small></h2><p class="muted">撮影日時が新しい3件と、確認結果のある3件を撮影日時順に表示（重複除く）。日時不明・未来の写真は後方に表示</p>${historyHTML(preferred)}${others.length?`<details><summary>その他の過去投稿 ${others.length}件</summary>${historyHTML(others)}</details>`:''}`;
+    $('detail-content').innerHTML=`<a class="detail-photo-link" href="${p.image_url}" target="_blank" rel="noopener noreferrer" title="写真を別タブで大きく表示"><img class="detail-photo" src="${p.image_url}" alt="現地の投稿写真"></a><p class="detail-date">${escape(photoTimeLabel(p))}<br>${date(p.created_at)} 投稿${p.updated_at?` / ${date(p.updated_at)} 編集`:''}<br>投稿地点 ${p.latitude.toFixed(5)}, ${p.longitude.toFixed(5)}</p><button type="button" class="secondary" data-focus-map>⌖ 地図でこの場所を見る</button><p class="detail-description">${escape(p.description)}</p>${lifecycleHTML(p)}<button class="quiet" data-group-feedback="${p.id}">まとまりが違うと報告する</button>${p.report_kind==='resolution'?'':photoVoteSection(p)}<div id="verification-summary" aria-live="polite">${verificationSummaryHTML(p)}</div><details class="verification-details"><summary>詳しい確認結果を見る</summary>${verificationDetailGroupsHTML(p)}<a class="secondary" href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p.latitude},${p.longitude}" target="_blank" rel="noopener noreferrer">Googleで周辺のストリートビューを確認 ↗</a><p class="muted">外部サイトを開きます。撮影時期が現在と異なる場合や、画像が存在しない場合があります。</p></details><h2>同じ場所の投稿 <small>半径100m・${history.length}件</small></h2><p class="muted">撮影日時が新しい3件と、確認結果のある3件を撮影日時順に表示（重複除く）。日時不明・未来の写真は後方に表示</p>${historyHTML(preferred)}${others.length?`<details><summary>その他の過去投稿 ${others.length}件</summary>${historyHTML(others)}</details>`:''}`;
     if(!$('detail').open)$('detail').show();
     $('detail').scrollTop=0;
     if(!wasOpen||changed)panToPost(p);
