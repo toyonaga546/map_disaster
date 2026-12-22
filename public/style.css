@@ -63,7 +63,33 @@ select{font:inherit;display:block;width:100%;margin-top:8px;padding:10px;border:
 #detail .dialog-head,#incident .dialog-head{position:sticky;top:-24px;z-index:1;margin:-24px -28px 0;padding:20px 28px 15px;background:#fff;border-radius:16px 0 0 0}
 @media(max-width:800px){#detail,#incident{position:fixed;z-index:1000;inset:0;width:100%;min-width:0;border:0;border-radius:0;box-shadow:none;padding:18px 16px 28px}#detail .dialog-head,#incident .dialog-head{top:-18px;margin:-18px -16px 0;padding:16px;border-radius:0}}
 @media(prefers-reduced-motion:reduce){#detail[open],#incident[open]{animation:none}}
+/* 見出し行を詰めて、本文に使える高さを増やす */
+#detail .dialog-head,#incident .dialog-head{padding-top:10px;padding-bottom:10px}
+#detail .dialog-head,#incident .dialog-head{gap:12px}
+#detail .dialog-head>div,#incident .dialog-head>div{display:flex;align-items:center;gap:12px;min-width:0}
+#detail .dialog-head>.quiet{margin-left:auto}
+#detail .dialog-head h2,#incident .dialog-head h2{margin:0;font-size:17px}
+/* 投稿詳細の写真: 縦長の写真が画面を占領しないよう高さを抑え、パネルに幅があれば右に日時・説明を並べる */
+#detail{container-type:inline-size}
+#detail .detail-photo-link{display:block;margin-top:18px;cursor:zoom-in}
+#detail .detail-photo{display:block;margin:0;max-height:min(260px,40dvh)}
+@container (min-width:440px){
+  #detail .detail-photo-link{float:left;width:46%;margin:18px 22px 10px 0}
+  #detail .detail-photo{max-height:280px}
+  #detail-content>.detail-description~*{clear:both}
+  #detail-content>.detail-photo-link+.detail-date{margin-top:16px}
+}
+/* 投稿詳細: 状況ブロック・まとまり報告・現地の人の判断の間の余白を詰める */
+#detail .verification-block>:last-child{margin-bottom:0}
+#detail [data-group-feedback]{display:block;margin:-6px 0 0;padding:4px 0}
+#detail .vote-panel{margin-top:16px}
 
+/* 左の投稿一覧パネル: 見出しまわりの余白を詰めて、投稿一覧を上に寄せる */
+.feed{padding-top:20px}
+.feed h1{font-size:24px;line-height:1.45;margin:0 0 6px}
+.feed .intro{margin:0 0 16px}
+.feed .feed-tools{padding-top:14px}
+@media(max-width:800px){.feed{padding-top:16px}.feed h1{font-size:20px}.feed .intro{margin-bottom:12px}.feed .feed-tools{padding-top:12px}}
 /* 左の投稿一覧パネルの折りたたみ */
 main{transition:grid-template-columns .2s ease}
 .feed-collapsed{grid-template-columns:0 1fr}
@@ -119,10 +145,10 @@ body{overflow-x:hidden}
 
   /* 詳細パネル（全画面）: 見出し行を詰め、ノッチ・ホームバーを避ける */
   #detail,#incident{padding:18px max(16px,env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));overscroll-behavior:contain}
-  #detail .dialog-head,#incident .dialog-head{gap:8px;padding-top:calc(16px + env(safe-area-inset-top));top:-18px}
+  #detail .dialog-head,#incident .dialog-head{gap:8px;padding-top:calc(8px + env(safe-area-inset-top));padding-bottom:8px;top:-18px}
+  #detail .dialog-head .eyebrow,#incident .dialog-head .eyebrow{display:none}
   #detail .dialog-head .quiet,#incident .dialog-head .quiet{font-size:11px;padding:6px;white-space:nowrap}
   #detail .dialog-head h2,#incident .dialog-head h2{font-size:17px}
-  .detail-photo{max-height:60dvh}
   .vote-choice{min-height:56px}
 
   .return-compose{bottom:calc(76px + env(safe-area-inset-bottom));max-width:calc(100% - 24px)}
@@ -171,6 +197,19 @@ body{overflow-x:hidden}
 .group-neutral summary{font-size:12px;font-weight:600;color:var(--muted);cursor:pointer}
 .group-neutral ul{margin-top:8px}
 .tag.good{background:#e2efe7;color:#245748}
+/* 詳しい確認結果: 確認できた・不明・デマの可能性が高いの3区分 */
+.detail-group{margin-top:14px;padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:#f7f8f6}
+.detail-group h3{font-size:13px;margin:0 0 4px}
+.detail-group>.muted{margin:4px 0 0}
+.detail-group .verification-block{background:#fff;margin:10px 0 0}
+.detail-group-positive{background:#f2f8f4;border-color:#cce0d3}
+.detail-group-positive h3{color:#245748}
+.detail-group-neutral h3{color:var(--muted)}
+.detail-group-negative{background:#fff8f5;border-color:#f0d3ca}
+.detail-group-negative h3{color:#9d4436}
+/* 区分の下のストリートビューへのリンク: インライン要素のままだと上下の余白が効かず赤い枠に重なるため、ブロックとして間隔を空ける */
+.verification-details>a.secondary{display:inline-block;margin-top:14px;text-decoration:none}
+.verification-details>a.secondary+.muted{margin:8px 0 0}
 /* 場所選択モード中は既存ピンやエリア円がクリックを横取りしないようにする */
 #map.picking-location .leaflet-marker-pane,#map.picking-location .leaflet-overlay-pane,#map.picking-location .leaflet-popup-pane{pointer-events:none!important}
 #map.picking-location{cursor:crosshair}

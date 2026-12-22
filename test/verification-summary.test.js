@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
-import {verificationSummary, aiInvolvementSuspected} from '../public/verification-summary.js';
+import {verificationSummary, aiInvolvementSuspected, verificationDetailPolarities} from '../public/verification-summary.js';
 
 test('生成記録や不一致を場所の一致より優先し、複数の理由を表示する', () => {
   const result=verificationSummary({
@@ -65,7 +65,7 @@ test('投稿詳細を画像・説明・投票・まとめの順に表示し、�
     api:async()=>({post,history:[],priority:[]}),date:s=>s,escape:s=>String(s??''),
     lifecycleHTML:()=>'', photoVoteSection:()=>'<section>投票欄</section>',
     verificationSummaryHTML:()=>'<section>確認結果まとめ</section>',
-    hazardDetails:()=>'',provenanceHTML:()=>'',synthidReviewHTML:()=>'',photoLocationHTML:()=>'',photoTimeLabel:()=>'',streetviewHTML:()=>'<section>比較写真</section>',
+    verificationDetailGroupsHTML:()=>'<section>比較写真</section>',photoTimeLabel:()=>'',
     aiLabel:()=>'',map:{setView(){}},toast:message=>assert.fail(message)};
   vm.createContext(context);
   await vm.runInContext(source.slice(start,end)+'showDetail("one");',context);
@@ -166,4 +166,20 @@ test('総合目安とプラス・マイナス・未確認の3区分を出し分�
   assert.match(html, /注意が必要な点/);
   assert.match(html, /信頼性を支える手がかり/);
   assert.match(html, /まだ確認できていない点・補足/);
+});
+
+test('詳しい確認結果の各項目を、確認できた・不明・デマの可能性が高いに振り分ける', () => {
+  const good=verificationDetailPolarities({provenance:{status:'verified'},ai:{status:'complete',result:'consistent'},metadata:{warnings:[]}});
+  assert.equal(good.provenance,'positive');
+  assert.equal(good.ai,'positive');
+  assert.equal(good.hazard,'neutral');
+  assert.equal(good.streetview,'neutral');
+  assert.equal(good.metadata,'neutral');
+  const bad=verificationDetailPolarities({provenance:{status:'ai_generated'},ai:{status:'complete',result:'inconsistent'},
+    synthid_review:{result:'detected'},gps:{status:'attention'},metadata:{warnings:['写真の位置情報と投稿場所が1km以上離れています。']}});
+  for(const key of ['provenance','ai','synthid','location','metadata']) assert.equal(bad[key],'negative',key);
+  const unknown=verificationDetailPolarities({provenance:{status:'not_present'},ai:{status:'pending'},synthid_review:{result:'not_detected'}});
+  for(const key of ['provenance','ai','synthid','location','metadata']) assert.equal(unknown[key],'neutral',key);
+  assert.equal(verificationDetailPolarities({provenance:{status:'invalid'}}).provenance,'negative');
+  assert.equal(verificationDetailPolarities({ai:{status:'complete',result:'unknown'}}).ai,'neutral');
 });

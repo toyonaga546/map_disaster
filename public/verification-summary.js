@@ -111,3 +111,27 @@ export function verificationSummary(post) {
   }
   return finish({tone:'neutral',verdict,title:'判断材料がまだ十分ではありません',notes});
 }
+
+// 「詳しい確認結果」の各項目を、確認できた（positive）・不明（neutral）・デマの可能性が高い（negative）に振り分ける。
+// 判定基準は上の verificationSummary と揃える。被災状況のAI推定とストリートビューは真偽の手がかりではないため不明に入れる。
+export function verificationDetailPolarities(post) {
+  const provenance = post?.provenance?.status;
+  const location = assessPhotoLocation(post || {});
+  const time = photoTime(post || {});
+  const exifWarnings = Array.isArray(post?.metadata?.warnings) ? post.metadata.warnings : [];
+  const exifFuture = exifWarnings.some(warning => warning.includes('撮影日時が投稿日時より未来です'));
+  const exifFar = exifWarnings.some(warning => warning.includes('写真の位置情報と投稿場所が1km以上離れています'));
+  const gpsAttention = location.status === 'unknown' && post?.gps?.status === 'attention';
+  const comparison = post?.ai;
+  return {
+    hazard:'neutral',
+    provenance: ['ai_generated','ai_edited','invalid'].includes(provenance) ? 'negative' : provenance === 'verified' ? 'positive' : 'neutral',
+    synthid: post?.synthid_review?.result === 'detected' ? 'negative' : 'neutral',
+    location: location.status === 'attention' || gpsAttention || time.status === 'future' || exifFuture ? 'negative'
+      : location.status === 'consistent' ? 'positive' : 'neutral',
+    ai: comparison?.status !== 'complete' ? 'neutral'
+      : comparison.result === 'consistent' ? 'positive' : comparison.result === 'inconsistent' ? 'negative' : 'neutral',
+    streetview:'neutral',
+    metadata: exifFuture || exifFar ? 'negative' : 'neutral'
+  };
+}
